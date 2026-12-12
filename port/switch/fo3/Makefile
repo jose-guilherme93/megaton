@@ -1,0 +1,92 @@
+#---------------------------------------------------------------------------------
+# fo3.nro: Fallout 3 recompiled for the Switch 1. The lifted shards (out/recomp/recomp_NN.cpp, tools/recomp.py), the
+# platform layer, host_posix.cpp in its __SWITCH__ form, host_window_switch.cpp and the Vulkan renderer, linked with
+# vkd3d-shader (tools/switch/build_vkd3d.sh) and Mesa NVK's loaderless libvulkan.a from the switch-dev image.
+#
+# Build in the Switch 1 toolchain container:
+#   sh tools/switch/build.sh port/switch/fo3 make -j6
+# The game files are not inside the NRO: put fo3.nro next to Fallout3.exe and Data/ in sdmc:/switch/fo3/.
+#
+# The Switch 1 application has about 3.2 GB, so the guest window is 2 GB (FNV_GUEST_WINDOW_MB) and the native thread
+# stacks are smaller than the Switch 2 build's. The upper heap is clipped to the window in host_posix.cpp. A 2.5 GB
+# window left too little host heap for NVK (vkAllocateMemory failed), so the guest heap comes from shrinking the
+# unused half of the fixed-address area instead (see kFixedHi in host_posix.cpp).
+#---------------------------------------------------------------------------------
+.SUFFIXES:
+
+ifeq ($(strip $(DEVKITPRO)),)
+$(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/devkitpro")
+endif
+
+TOPDIR ?= $(CURDIR)
+APP_JSON := $(TOPDIR)/npdm.json
+include $(DEVKITPRO)/libnx/switch_rules
+
+APP_TITLE	:=	Fallout 3 (native port)
+APP_AUTHOR	:=	Buges85
+APP_VERSION	:=	1.11-switch1
+TARGET		:=	fo3
+BUILD		:=	build
+INCLUDES	:=
+
+REPO	:=	$(abspath $(TOPDIR)/../../..)
+RECOMP	:=	$(REPO)/out/recomp
+PORTSRC	:=	$(REPO)/port/recomp
+VKD3D	:=	$(REPO)/local/dl/vkd3d/switch/vkd3d-1.19
+
+SOURCES	:=	$(RECOMP) $(PORTSRC)
+SHARDS	:=	$(notdir $(wildcard $(RECOMP)/recomp_[0-9][0-9].cpp))
+PORT	:=	fnv_recomp_rt.cpp fnv_intrinsics.cpp pal_kernel.cpp fo3_memmgr.cpp pal_fs_std.cpp pal_com.cpp pal_user.cpp \
+			pal_input.cpp pal_start.cpp pal_dsound.cpp pal_d3d9.cpp pal_d3dx.cpp pal_dshow.cpp pal_bink.cpp \
+			guest_heap.cpp host_posix.cpp host_window_switch.cpp renderer_vk.cpp fo3_bsadbg.cpp
+
+# No LTO for the first Switch 1 build: 64 shards plus the platform layer already make a large link, and the console's
+# CPU budget is tight enough that a working binary is worth more than the last few percent. Add -flto=8 to OPT later.
+OPT		?=	-O2
+EXTRA	?=
+export TSO	?=	1
+ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
+CFLAGS	:=	$(OPT) -ffunction-sections -fdata-sections $(ARCH) -w \
+			-fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks \
+			-DFNV_GUEST_BASE_RUNTIME -DFNV_HAVE_VORBIS -DFNV_HAVE_MPG123 -DFNV_HAVE_FFMPEG -DFNV_TSO_BUILD=$(TSO) \
+			-DFNV_GUEST_WINDOW_MB=2048 -DFNV_GAME_STACK_MB=128 -DFNV_HOST_STACK_MB=16 $(EXTRA)
+CFLAGS	+=	$(INCLUDE) -D__SWITCH__ -I$(PORTSRC) -I$(VKD3D)/include
+CXXFLAGS	:= $(CFLAGS) -std=gnu++17
+ASFLAGS	:=	$(ARCH)
+LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) $(OPT) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map)
+LIBS	:=	$(VKD3D)/.libs/libvkd3d-shader.a -lvulkan -lzstd -lexpat -lvorbisfile -lvorbis -logg -lmpg123 \
+			-lavformat -lavcodec -lswresample -lavutil -ldav1d -lbz2 -lz -lnx
+LIBDIRS	:=	$(PORTLIBS) $(LIBNX)
+
+ifneq ($(BUILD),$(notdir $(CURDIR)))
+export OUTPUT	:=	$(CURDIR)/$(TARGET)
+export TOPDIR	:=	$(CURDIR)
+export VPATH	:=	$(SOURCES)
+export DEPSDIR	:=	$(CURDIR)/$(BUILD)
+export LD	:=	$(CXX)
+export OFILES	:=	$(SHARDS:.cpp=.o) $(PORT:.cpp=.o)
+export INCLUDE	:=	$(foreach dir,$(LIBDIRS),-I$(dir)/include) -I$(CURDIR)/$(BUILD)
+export LIBPATHS	:=	$(foreach dir,$(LIBDIRS),-L$(dir)/lib)
+export APP_ICON	:=	$(CURDIR)/icon.jpg
+export NROFLAGS	+=	--icon=$(APP_ICON) --nacp=$(CURDIR)/$(TARGET).nacp
+
+.PHONY: $(BUILD) clean all
+all: $(BUILD)
+$(BUILD):
+	@[ -n "$(SHARDS)" ] || { echo "no lifted shards in $(RECOMP): run tools/recomp.py first"; exit 1; }
+	@[ -d $@ ] || mkdir -p $@
+	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
+clean:
+	@rm -fr $(BUILD) $(TARGET).nro $(TARGET).nacp $(TARGET).elf
+else
+DEPENDS	:=	$(OFILES:.o=.d)
+all	:	$(OUTPUT).nro
+$(OUTPUT).nro	:	$(OUTPUT).elf $(OUTPUT).nacp
+$(OUTPUT).elf	:	$(OFILES)
+-include $(DEPENDS)
+# x86 store order for the game's own code (fnv_recomp.h FNV_TSO_STORES): its spinlocks release with plain stores, and
+# without this the FNV port crashed after ~8 min on the Switch. `make TSO=0` builds without it.
+ifeq ($(TSO),1)
+recomp_%.o: CXXFLAGS += -DFNV_TSO_STORES
+endif
+endif

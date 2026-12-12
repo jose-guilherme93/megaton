@@ -544,7 +544,9 @@ HOST_FUNCS = set()
 # 0x00b21ab0, AddGeometry 0x00b21960 (f3_decomp name).
 # FO3: MemoryManager::Allocate/Deallocate/Size -> the host heap + use-after-free detector (port/recomp/fo3_memmgr.cpp,
 # from fnv-native's hook_memmgr.cpp: the fix for FNV's random corrupt-object crashes on the Switch)
-NATIVE_FUNCS = {0x0086b930, 0x0086ba60, 0x0086b8c0}
+# FO3 Switch 1 port, archive diagnostics (port/recomp/fo3_bsadbg.cpp): the archive opener installed by the archive
+# manager, its has-file lookup, and the two stream GetSize bodies. They log, and refuse an impossible entry size.
+NATIVE_FUNCS = {0x0086b930, 0x0086ba60, 0x0086b8c0, 0x00bc8120, 0x00bcb4a0, 0x00bcd540, 0x00bc8640}
 
 LOCAL_HEAD = re.compile(r'^void (f_[0-9a-f]{8})\(FnvCpu& s\)\n\{\n    FNV_ENTER\((0x[0-9a-f]{8}u)\);\n')
 LOCAL_FIELDS = [('eax', r'\bs\.eax\b|\bSAHF\('), ('ecx', r'\bs\.ecx\b'), ('edx', r'\bs\.edx\b'), ('ebx', r'\bs\.ebx\b'),

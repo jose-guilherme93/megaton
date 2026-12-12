@@ -1,0 +1,8 @@
+# Switch 1 build environment: danfromtico/switch-dev (devkitA64 + libnx + Mesa NVK loaderless Vulkan in
+# portlibs/switch) plus the one host package vkd3d's configure needs (Perl JSON, for widl header generation).
+#   podman build -t fo3-switch-dev -f tools/switch/Containerfile tools/switch
+FROM ghcr.io/danfromtico/switch-dev:latest
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends libjson-perl && \
+    rm -rf /var/lib/apt/lists/*

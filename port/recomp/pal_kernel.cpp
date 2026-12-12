@@ -4,6 +4,7 @@
 #include "pal.h"
 
 #include <setjmp.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -968,11 +969,40 @@ Obj* file_of(uint32_t h)
     Obj* o = get(h);
     return o && (o->type == OBJ_FILE || o->type == OBJ_STD) ? o : nullptr;
 }
+// The archive streams read the BSAs through Win32 ReadFile with their own cache. Trace the reads that land in the data
+// area (the directories live in the first few MB) and every short read, so a broken seek/EOF shows up next to the
+// garbage entry sizes. Temporary port diagnostics.
+bool path_is_archive(const std::string& p)
+{
+    if (p.size() < 4) return false;
+    const char* e = p.c_str() + p.size() - 4;
+    return e[0] == '.' && (e[1] | 0x20) == 'b' && (e[2] | 0x20) == 's' && (e[3] | 0x20) == 'a';
+}
+void bsaio(const char* fmt, ...)
+{
+    char ln[480];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(ln, sizeof ln, fmt, ap);
+    va_end(ap);
+    fnv_host_log(ln);
+}
 void k_ReadFile(FnvCpu& s)
 {
     Obj* o = file_of(A(0));
     if (!o || !o->f) { if (A(3)) M32(A(3)) = 0; set_err(6); RET(0, 5); }
-    size_t n = pal_fs_read(gbuf(A(1)), A(2), o->f);
+    const bool bsa = path_is_archive(o->path);
+    const int64_t at = bsa ? pal_fs_tell(o->f) : -1;
+    const size_t want = A(2);
+    size_t n = pal_fs_read(gbuf(A(1)), want, o->f);
+    if (bsa)
+    {
+        static std::atomic<int> tail{0}, shortfall{0};
+        if (at >= 0x01000000 && tail++ < 400)
+            bsaio("[bsaio] read %s @%llx want %zu got %zu\n", o->path.c_str(), (unsigned long long)at, want, n);
+        else if (n < want && shortfall++ < 80)
+            bsaio("[bsaio] SHORT %s @%llx want %zu got %zu\n", o->path.c_str(), (unsigned long long)at, want, n);
+    }
     if (A(3)) M32(A(3)) = (uint32_t)n;
     RET(1, 5);
 }
@@ -992,37 +1022,102 @@ void k_SetFilePointer(FnvCpu& s)
 {
     Obj* o = file_of(A(0));
     if (!o || !o->f) { set_err(6); RET(0xffffffffu, 4); }
+    const bool bsa = path_is_archive(o->path);
     int64_t off = (int32_t)A(1);
     if (A(2)) off = (int64_t)(((uint64_t)M32(A(2)) << 32) | A(1));
     int whence = A(3) == 0 ? SEEK_SET : A(3) == 1 ? SEEK_CUR : SEEK_END;
     if (pal_fs_seek(o->f, off, whence)) { set_err(131); RET(0xffffffffu, 4); }
     int64_t pos = pal_fs_tell(o->f);
+    if (bsa)
+    {
+        static std::atomic<int> n{0};
+        if ((pos >= 0x01000000 || pos < 0) && n++ < 200)
+            bsaio("[bsaio] seek %s off %lld whence %d -> %lld\n", o->path.c_str(), (long long)off, whence,
+                  (long long)pos);
+    }
     if (A(2)) M32(A(2)) = (uint32_t)((uint64_t)pos >> 32);
     set_err(0);
     RET((uint32_t)pos, 4);
 }
+// File size from stat, not by seeking: the old version moved the shared FILE* to the end and back, so a concurrent
+// reader (the archive streams read the BSAs from several threads) could read from EOF, and a failed tell (-1) left the
+// file at the end for good. A stat also keeps working for files opened read-only.
 void k_GetFileSize(FnvCpu& s)
 {
     Obj* o = file_of(A(0));
-    if (!o || !o->f) { set_err(6); RET(0xffffffffu, 2); }
-    int64_t cur = pal_fs_tell(o->f);
-    pal_fs_seek(o->f, 0, SEEK_END);
-    int64_t size = pal_fs_tell(o->f);
-    pal_fs_seek(o->f, cur, SEEK_SET);
-    if (A(1)) M32(A(1)) = (uint32_t)((uint64_t)size >> 32);
-    RET((uint32_t)size, 2);
+    PalStat st;
+    if (!o || !stat_path(o->path, st)) { set_err(6); RET(0xffffffffu, 2); }
+    if (A(1)) M32(A(1)) = (uint32_t)(st.size >> 32);
+    set_err(0);
+    RET((uint32_t)st.size, 2);
 }
 void k_GetFileSizeEx(FnvCpu& s)
 {
     Obj* o = file_of(A(0));
-    if (!o || !o->f) { set_err(6); RET(0, 2); }
-    int64_t cur = pal_fs_tell(o->f);
-    pal_fs_seek(o->f, 0, SEEK_END);
-    int64_t size = pal_fs_tell(o->f);
-    pal_fs_seek(o->f, cur, SEEK_SET);
-    M32(A(1)) = (uint32_t)size;
-    M32(A(1) + 4) = (uint32_t)((uint64_t)size >> 32);
+    PalStat st;
+    if (!o || !stat_path(o->path, st)) { set_err(6); RET(0, 2); }
+    if (A(1)) { M32(A(1)) = (uint32_t)st.size; M32(A(1) + 4) = (uint32_t)(st.size >> 32); }
+    set_err(0);
     RET(1, 2);
+}
+// SetFilePointerEx(HANDLE, LARGE_INTEGER distance (8 bytes), PLARGE_INTEGER newPos, DWORD method) -> BOOL, stdcall 20.
+// The import was resolved to the generic stub until now, which popped the arguments and returned FALSE without moving
+// the file pointer: every seek made through it silently left the stream where it was. The guest CRT's fseek uses
+// SetFilePointer, but the 64-bit seek/lseek paths and the archive code use this one; log enough of it to tell.
+void k_SetFilePointerEx(FnvCpu& s)
+{
+    Obj* o = file_of(A(0));
+    if (!o || !o->f) { set_err(6); RET(0, 5); }
+    const int64_t off = (int64_t)(((uint64_t)A(2) << 32) | A(1));
+    const uint32_t method = A(4);
+    const int whence = method == 0 ? SEEK_SET : method == 1 ? SEEK_CUR : SEEK_END;
+    const bool ok = pal_fs_seek(o->f, off, whence) == 0;
+    const int64_t pos = ok ? pal_fs_tell(o->f) : -1;
+    static std::atomic<int> n{0};
+    const int k = ++n;
+    if (k <= 64 || !ok)
+    {
+        char ln[400];
+        snprintf(ln, sizeof ln, "[fs] SetFilePointerEx %s off %lld method %u -> %s pos %lld\n", o->path.c_str(),
+                 (long long)off, method, ok ? "ok" : "FAILED", (long long)pos);
+        fnv_host_log(ln);
+    }
+    if (!ok) { set_err(131); RET(0, 5); }
+    if (A(3)) { M32(A(3)) = (uint32_t)pos; M32(A(3) + 4) = (uint32_t)((uint64_t)pos >> 32); }
+    set_err(0);
+    RET(1, 5);
+}
+// GetFullPathNameA(name, len, buf, filePart) -> length copied (without NUL) or the size needed, stdcall 16. Also left
+// to the generic stub, which returned 0 and left the caller's buffer untouched: the paths the game then tried to open
+// were whatever the buffer held. The game only needs a usable path for CreateFileA, which resolves relative to the
+// current directory here, so the name is echoed (and logged while it is still suspicious).
+void k_GetFullPathNameA(FnvCpu& s)
+{
+    const char* in = gstr(A(0));
+    const uint32_t cap = A(1), out = A(2), part = A(3);
+    const size_t len = strlen(in);
+    static std::atomic<int> n{0};
+    const int k = ++n;
+    if (k <= 16)
+    {
+        char ln[400];
+        snprintf(ln, sizeof ln, "[fs] GetFullPathNameA \"%s\" (cap %u)\n", in, cap);
+        fnv_host_log(ln);
+    }
+    if (cap < len + 1) RET((uint32_t)(len + 1), 4);
+    if (out)
+    {
+        memcpy(gbuf(out), in, len + 1);
+        if (part)
+        {
+            const char* a = in, * b = in;
+            for (const char* p = in; *p; ++p) if (*p == '\\' || *p == '/') a = p + 1;
+            for (const char* p = in; *p; ++p) if (*p == '\\' || *p == '/') b = p;
+            M32(part) = out + (uint32_t)(a - in);
+            (void)b;
+        }
+    }
+    RET((uint32_t)len, 4);
 }
 void k_FlushFileBuffers(FnvCpu& s) { if (Obj* o = file_of(A(0))) if (o->f) pal_fs_flush(o->f); RET(1, 1); }
 void k_SetEndOfFile(FnvCpu& s) { RET(1, 1); }        // only used after full rewrites here
@@ -1335,6 +1430,7 @@ const PalEntry kKernel[] = {
     {"GetSystemTime", k_GetSystemTime}, {"GetLocalTime", k_GetLocalTime}, {"GetTimeZoneInformation", k_GetTimeZoneInformation},
     {"GetStdHandle", k_GetStdHandle}, {"GetFileType", k_GetFileType}, {"CreateFileA", k_CreateFileA},
     {"ReadFile", k_ReadFile}, {"WriteFile", k_WriteFile}, {"SetFilePointer", k_SetFilePointer},
+    {"SetFilePointerEx", k_SetFilePointerEx}, {"GetFullPathNameA", k_GetFullPathNameA},
     {"GetFileSize", k_GetFileSize}, {"GetFileSizeEx", k_GetFileSizeEx}, {"FlushFileBuffers", k_FlushFileBuffers},
     {"SetEndOfFile", k_SetEndOfFile}, {"GetFileTime", k_GetFileTime}, {"GetFileAttributesA", k_GetFileAttributesA},
     {"CreateDirectoryA", k_CreateDirectoryA}, {"DeleteFileA", k_DeleteFileA}, {"MoveFileA", k_MoveFileA},

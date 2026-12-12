@@ -1,4 +1,4 @@
-// POSIX host for the whole-game recompiler on a 64-bit machine (Linux now; the Switch 2 host shares its shape). The
+// POSIX host for the whole-game recompiler on a 64-bit machine (Linux now; the Switch 1 host shares its shape). The
 // first host where a guest address is not a host address: the guest's 4 GB address space is a window mapped at
 // FNV_GUEST_BASE (fnv_recomp.h FNV_G), the exe sits at its original addresses inside it, and everything the guest can
 // see (stacks, TEBs, heaps, VirtualAlloc, platform-layer blocks) comes from the window's allocator (guest_heap.cpp).
@@ -7,18 +7,17 @@
 //   0x00000000-0x0000ffff  no access (null pointer guard)
 //   0x00400000-...         the exe image
 //   0x01600000-0x0fffffff  allocator
-//   0x10000000-0x5fffffff  fixed-address area: the game's heaps probe 16 MB-aligned addresses (as on the web host)
-//   0x60000000-0xefffffff  allocator
-//   0xf0000000-0xffffffff  no access: host-function addresses (dispatch keys, never dereferenced)
+//   0x10000000-0x37ffffff  fixed-address area: the game's heaps probe 16 MB-aligned addresses (as on the web host)
+//   0x38000000-0xefffffff  allocator (the 2 GB window ends at 0x7fffffff)
+//   0xf0000000-0xffffffff  no host access: dispatch keys, never dereferenced
 //
 // The window, input and Vulkan renderer live in host_window_sdl.cpp and renderer_vk.cpp. FNV_HEADLESS=1 runs without
 // them: no renderer consumes the D3D9 command ring, so its packets are dropped (as in node).
 //
-// On the Switch 2 (__SWITCH__) the same file is the console host: the window is one calloc from libounce's heap (no
-// mmap; the probe in port/switch2/probe found that svcMapPhysicalMemory is refused to homebrew running in a game's
-// process, and mimalloc refuses multi-GB aligned blocks), faults come through libnx's exception handler, and paths
-// derive from where the NRO is (argv[0]): the game in that folder, documents in <folder>/docs, the log <folder>/fo3.log.
-// host_window_switch2.cpp replaces host_window_sdl.cpp.
+// On the Switch 1 (__SWITCH__) the same file is the console host: at startup __libnx_initheap asks the kernel for the
+// window plus a fixed host heap and carves the window out (no mmap), faults come through libnx's exception handler, and
+// paths derive from where the NRO is (argv[0]): the game in that folder, documents in <folder>/docs, the log
+// <folder>/fo3.log. host_window_switch.cpp replaces host_window_sdl.cpp.
 //
 // usage: fnv_posix --exe <Fallout3.exe> [--docs <folder>] [--log <file>]
 //   FNV_EXIT_AT=menu|world  exit 0 when start-up reaches that stage (automated runs); FNV_TIMEOUT=<s> exit 4 after that
@@ -35,7 +34,10 @@
 #ifdef __SWITCH__
 #include <sys/stat.h>
 #include <switch.h>
+#include <switch/runtime/env.h>
+#ifdef __SWITCH2__
 #include <switch2/memory/heap.h>
+#endif
 #include <signal.h>
 #else
 #include <signal.h>
@@ -76,6 +78,12 @@ extern "C" void pal_frame_done_notify();
 void host_thread_place(int role);                     // below: which core a thread runs on (Switch)
 uint64_t rvk_present_count();                       // renderer_vk.cpp: frames presented (Switch hang watchdog)
 
+#ifdef __SWITCH__
+extern size_t g_heap_size_mb;                        // heap the kernel granted this process (host_posix.cpp, bottom)
+extern void* g_window_reserved;                      // guest window carved out of that heap (host_posix.cpp, bottom)
+extern size_t g_window_reserved_size;
+#endif
+
 namespace {
 struct ImportInfo { const char* dll; const char* name; const char* real; uint32_t arg_bytes; int cdecl_; };
 const ImportInfo kImports[] = {
@@ -83,9 +91,34 @@ const ImportInfo kImports[] = {
 };
 
 const uint32_t kNullGuard = 0x00010000u;
+// The guest's 4 GB address space is mapped as one host window. The Switch 2 has the RAM for the whole 4 GB; the
+// Switch 1 (about 3.2 GB for the application) does not, so its window is smaller and the upper heap is clipped to fit
+// (FNV_GUEST_WINDOW_MB, set by port/switch/fo3/Makefile). The fixed-address area and the first heap are unchanged.
+#ifndef FNV_GUEST_WINDOW_MB
+#define FNV_GUEST_WINDOW_MB 4096
+#endif
+#ifndef FNV_GAME_STACK_MB
+#define FNV_GAME_STACK_MB 256
+#endif
+#ifndef FNV_HOST_STACK_MB
+#define FNV_HOST_STACK_MB 64
+#endif
+const uint64_t kWindowSize = (uint64_t)FNV_GUEST_WINDOW_MB << 20;
 const uint32_t kHeapLo1 = 0x01600000u, kHeapHi1 = 0x10000000u;
-const uint32_t kFixedLo = 0x10000000u, kFixedHi = 0x60000000u;
-const uint32_t kHeapLo2 = 0x60000000u, kHeapHi2 = 0xf0000000u;
+// The game's fixed-address reservations all live in 0x10000000..0x2f100000 (about 500 MB of 4/8/32 MB blocks, see the
+// boot log). Holding 0x10000000..0x60000000 for them wasted 600 MB of the guest window that the heap could use: the
+// game asked for a 422 MB block after 586 MB in use and the 730 MB heap of a 2 GB window could not serve it. With the
+// fixed area ending at 0x38000000 the same window has a 1.3 GB heap, and 0x2f100000..0x38000000 stays free for any
+// further fixed reservations the game makes during play.
+const uint32_t kFixedLo = 0x10000000u, kFixedHi = 0x38000000u;
+// 0xf0000000..0xffffffff is not accessible (the host-function range: PROT_NONE on the PC host, Perm_None on Switch 1
+// windows over 3840 MB), so a larger window must clip the upper heap there instead of running into it.
+const uint32_t kHostFnLo = 0xf0000000u;
+const uint32_t kHeapLo2 = kFixedHi;
+const uint32_t kHeapHi2 = (uint32_t)(kWindowSize - 0x01000000u < kHostFnLo ? kWindowSize - 0x01000000u : kHostFnLo);
+static_assert(kWindowSize >= 0x38000000ull + 0x01000000ull, "guest window too small for the fixed-address area");
+static_assert(kHeapHi1 <= kFixedLo && kFixedLo < kFixedHi && kFixedHi == kHeapLo2 && kHeapLo2 < kHeapHi2,
+              "guest heap / fixed-address split");
 
 FILE* g_log;
 std::mutex g_log_mx;
@@ -111,33 +144,57 @@ void logf(const char* fmt, ...)
 }
 
 // ---- the guest window ----------------------------------------------------------------------------------------------
+#ifdef __SWITCH__
+static unsigned long heap_free_mb()
+{
+    u64 total = 0, used = 0;
+    svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+    return (unsigned long)((total > used ? total - used : 0) >> 20);
+}
+#endif
 bool map_window()
 {
 #ifdef __SWITCH__
-    // the heap is already backed (no demand paging), so the whole 4 GB counts against the ~9 GB budget; calloc lets
-    // mimalloc skip zeroing memory that is fresh from the kernel
-    void* raw = calloc(1, (1ull << 32) + 0x10000);
-    if (!raw)
+    // The window was carved out of the heap at startup (__libnx_initheap, bottom of the file): the newlib allocator
+    // cannot serve one 2 GB request (it fails even with a 3 GB heap), and a 2 GB .bss array breaks the libnx crt0's
+    // 32-bit PC-relative relocations. What was not claimed for the window and the host heap stays in the kernel's
+    // process budget, where nvmap (Vulkan textures, buffers, swapchain) draws from.
     {
-        logf("[switch] cannot allocate the 4 GB guest window (heap free %lu MB)\n", (unsigned long)(heapGetFreeSize() >> 20));
+        u64 tot = 0, used = 0;
+        svcGetInfo(&tot, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+        svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+        logf("[switch] heap %zu MB, process %llu MB/%llu MB used, applet type %d\n", g_heap_size_mb,
+             used >> 20, tot >> 20, (int)appletGetAppletType());
+    }
+    if (!g_window_reserved)
+    {
+        logf("[switch] no %u MB guest window reserved (heap %zu MB)\n", FNV_GUEST_WINDOW_MB, g_heap_size_mb);
         return false;
     }
-    fnv_gb = ((uintptr_t)raw + 0xffff) & ~(uintptr_t)0xffff;
-    Result r1 = svcSetMemoryPermission(gptr(0), kNullGuard, Perm_None);
-    Result r2 = svcSetMemoryPermission(gptr(0xf0000000u), 0x10000000u, Perm_None);
-    logf("[switch] guest window at %p; guards: null %#x, host range %#x; heap free %lu MB\n", (void*)fnv_gb, r1, r2,
-         (unsigned long)(heapGetFreeSize() >> 20));
+    void* raw = g_window_reserved;
+    fnv_gb = (uintptr_t)raw;
+    Result r1 = svcSetMemoryPermission((void*)FNV_G(0), kNullGuard, Perm_None);
+    Result r2 = 0;
+#if FNV_GUEST_WINDOW_MB > 3840
+    r2 = svcSetMemoryPermission(gptr(0xf0000000u), 0x10000000u, Perm_None);
+#endif
+    logf("[switch] guest window at %p (%u MB); guards: null %#x, host range %#x; free %lu MB\n", (void*)fnv_gb,
+         FNV_GUEST_WINDOW_MB, r1, r2, heap_free_mb());
+    logf("[switch] guest heap: low %u MB + high %u MB = %u MB; fixed area %08x..%08x\n",
+         (kHeapHi1 - kHeapLo1) >> 20, (kHeapHi2 - kHeapLo2) >> 20,
+         ((kHeapHi1 - kHeapLo1) + (kHeapHi2 - kHeapLo2)) >> 20, kFixedLo, kFixedHi);
     gheap_init(kHeapLo1, kHeapHi1);
     gheap_add(kHeapLo2, kHeapHi2);
     return true;
 #else
 #ifdef FNV_GUEST_BASE_RUNTIME
-    void* p = mmap(nullptr, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    void* p = mmap(nullptr, (size_t)kWindowSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     void* want = p;
     if (p != MAP_FAILED) fnv_gb = (uintptr_t)p;
 #else
     void* want = (void*)(uintptr_t)(FNV_GUEST_BASE);
-    void* p = mmap(want, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE,
+    void* p = mmap(want, (size_t)kWindowSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE,
                    -1, 0);
 #endif
     if (p != want || p == MAP_FAILED)
@@ -145,7 +202,7 @@ bool map_window()
         logf("[posix] cannot map the guest window at %p (got %p)\n", want, p);
         return false;
     }
-    mprotect(gptr(0), kNullGuard, PROT_NONE);
+    mprotect((void*)FNV_G(0), kNullGuard, PROT_NONE);
     mprotect(gptr(0xf0000000u), 0x10000000u, PROT_NONE);
     gheap_init(kHeapLo1, kHeapHi1);
     gheap_add(kHeapLo2, kHeapHi2);
@@ -293,6 +350,9 @@ bool vm_overlaps(uint32_t addr, uint32_t size)
 void p_VirtualAlloc(FnvCpu& s)
 {
     uint32_t addr = harg(s, 0), size = harg(s, 1), type = harg(s, 2);
+    if (size >= (32u << 20))
+        logf("[posix] VirtualAlloc %u MB (%u bytes) at %08x type %#x (ret %08x)\n", size >> 20, size, addr, type,
+             M32(s.esp));
     std::lock_guard<std::mutex> lk(g_vm_mx);
     if (addr)
     {
@@ -449,6 +509,21 @@ bool map_exe(const char* path)
     g_image_lo = base;
     g_image_hi = base + img;
     g_entry = base + *(const uint32_t*)(d + opt + 16);
+    // The 1.7.0.3 exe in use carries the FOSE entry patch: the PE entry point lives in an added section and only does
+    // LoadLibraryA("fose_1_7.dll") followed by a jmp to the real CRT entry. That loader has no meaning on the console
+    // and is not part of the recompiled code, so follow its jump and start at the real entry (the security-cookie
+    // thunk that then jumps to __tmainCRTStartup).
+    {
+        const uint8_t* e = (const uint8_t*)gptr(g_entry);
+        if (e && e[0] == 0x60 && e[1] == 0x68 && e[6] == 0xff && e[7] == 0x15 && e[12] == 0x61 && e[13] == 0xe9)
+        {
+            int32_t rel;
+            memcpy(&rel, e + 14, sizeof rel);
+            const uint32_t real_entry = g_entry + 18 + rel;
+            logf("[posix] entry %08x is the FOSE loader stub; real entry %08x\n", g_entry, real_entry);
+            g_entry = real_entry;
+        }
+    }
 
     uint32_t tls_rva = *(const uint32_t*)(d + opt + 96 + 9 * 8);
     if (tls_rva)
@@ -534,8 +609,8 @@ void seed_prefs()
         pal_fs_remove(ini.c_str());
     }
     const std::string path = dir + "/FalloutPrefs.ini";
-#ifdef __SWITCH__
-    // the Switch runs at the launcher's highest preset (VeryHigh.ini beside the exe: 4x MSAA, 15x anisotropy, shadows,
+#if defined(__SWITCH__) && defined(__SWITCH2__)
+    // the Switch 2 runs at the launcher's highest preset (VeryHigh.ini beside the exe: 4x MSAA, 15x anisotropy, shadows,
     // full fade distances, water reflections) at 1080p. A prefs file an earlier build seeded with the display mode
     // alone (a few lines) is upgraded; one the game or the player has filled in is left alone.
     if (pal_fs_stat(path.c_str(), &st) && !(st.size < 300)) return;
@@ -549,6 +624,21 @@ void seed_prefs()
         pal_fs_close(f);
     }
     const char* size = "iSize W=1920\r\niSize H=1080\r\n";           // the handheld screen's native size
+#elif defined(__SWITCH__)
+    // the Switch 1 runs the game's High preset (High.ini beside the exe) at the handheld screen's native 1280x720.
+    // A prefs file an earlier build seeded with the display mode alone (a few lines) is upgraded; one the game or the
+    // player has filled in is left alone.
+    if (pal_fs_stat(path.c_str(), &st) && !(st.size < 300)) return;
+    std::string preset;
+    const std::string high = g_exe_path.substr(0, g_exe_path.find_last_of('/')) + "/High.ini";
+    if (PalFile* f = pal_fs_open(high.c_str(), "rb"))
+    {
+        char buf[4096];
+        size_t n;
+        while ((n = pal_fs_read(buf, sizeof buf, f)) > 0) preset.append(buf, n);
+        pal_fs_close(f);
+    }
+    const char* size = "iSize W=1280\r\niSize H=720\r\n";
 #else
     if (pal_fs_stat(path.c_str(), &st)) return;
     std::string preset;
@@ -564,7 +654,11 @@ void seed_prefs()
         prefs += preset;
         pal_fs_write(prefs.data(), prefs.size(), file);
         pal_fs_close(file);
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+        logf("[posix] FalloutPrefs.ini written (%s)\n", preset.empty() ? "display mode only" : "High preset, 720p");
+#else
         logf("[posix] FalloutPrefs.ini written (%s)\n", preset.empty() ? "display mode only" : "VeryHigh preset, 1080p");
+#endif
     }
 }
 
@@ -902,7 +996,7 @@ void start_ring_dump(const char* path)
 }
 } // namespace
 
-void profiler_start(bool on) { start_profiler(on); }   // host_window_switch2.cpp (fo3_settings.ini)
+void profiler_start(bool on) { start_profiler(on); }   // host_window_switch.cpp (fo3_settings.ini)
 
 // ---- guest memory for the PAL ----------------------------------------------------------------------------------------
 uint32_t fnv_galloc(uint32_t size, bool zero)
@@ -919,14 +1013,14 @@ void gheap_host_discard(uint32_t p, uint32_t size) { madvise(gptr(p), size, MADV
 #endif
 
 // ---- runtime and PAL hooks -------------------------------------------------------------------------------------------
-// the log to the card now (the Switch batches it; host_window_switch2.cpp calls this before exiting)
+// the log to the card now (the Switch batches it; host_window_switch.cpp calls this before exiting)
 void host_flush_log()
 {
     std::lock_guard<std::mutex> lk(g_log_mx);
     host_flush_log_locked();
 }
 #ifdef __SWITCH__
-bool host_window_request_exit(int code);           // host_window_switch2.cpp
+bool host_window_request_exit(int code);           // host_window_switch.cpp
 #endif
 // profile-guided builds (clang -fprofile-instr-generate, GCC -fprofile-generate): the counters are written at exit(),
 // which _exit skips, so host_exit writes them itself; in other builds these symbols are absent
@@ -1078,7 +1172,7 @@ void host_thread_place(int role)                     // 0 any thread, 1 the game
 }
 
 // a native thread with a big stack (recompiled code nests one host frame per guest call). On the Switch the stack is
-// plain malloc memory: libnx would get it from aligned_alloc, which libounce's allocator refuses for large sizes.
+// plain malloc memory: the libnx heap can be fragmented by the 2 GB guest window, so a large stack may be refused.
 bool start_thread(pthread_t* th, void* (*fn)(void*), void* arg, size_t stack, const char* what)
 {
     pthread_attr_t at;
@@ -1114,7 +1208,7 @@ uintptr_t fnv_host_spawn(void (*fn)(void*), void* arg)
             delete (P*)p;
             q.fn(q.arg);
             return nullptr;
-        }, p, 64u << 20, "thread"))
+        }, p, (size_t)FNV_HOST_STACK_MB << 20, "thread"))
     {
         delete p;
         return 0;
@@ -1159,6 +1253,50 @@ void __libnx_exception_handler(ThreadExceptionDump* ctx)
     _exit(3);
 }
 }
+
+// libnx's default __libnx_initheap sizes the heap from svcGetInfo's TotalMemorySize - UsedMemorySize. On this console
+// those values can report almost nothing free, and libnx then falls back to its 512 MB default - too small for the
+// guest window. Ask for the largest size the kernel accepts instead: svcSetHeapSize enforces the process's own memory
+// limit, so the first accepted request is the real budget of this process (application, applet or hbmenu override).
+// The guest window is then carved out of the front of that heap and the rest is handed to newlib, because the newlib
+// allocator cannot serve one 2 GB request (and a 2 GB .bss array breaks the crt0's PC-relative relocations).
+size_t g_heap_size_mb;
+void* g_window_reserved;
+size_t g_window_reserved_size;
+extern "C" void __libnx_initheap(void)
+{
+    extern char* fake_heap_start;
+    extern char* fake_heap_end;
+    void* addr = nullptr;
+    size_t size = 0;
+    const size_t window = (size_t)FNV_GUEST_WINDOW_MB << 20;
+    if (envHasHeapOverride())
+    {
+        addr = envGetHeapOverrideAddr();
+        size = envGetHeapOverrideSize();
+    }
+    else
+    {
+        // Ask for the window plus a fixed host heap, not for every byte the kernel will grant: nvmap allocations
+        // (Vulkan textures, buffers, swapchain) count against the same process budget, and claiming the whole rest
+        // for newlib left the renderer only ~100 MB and made texture creation fail at boot. 512 MB covers the 128 MB
+        // game-thread stack, file buffers and the renderer's C++ state.
+        const size_t host = (size_t)512 << 20;
+        for (size_t want = window + host; want >= ((size_t)256 << 20); want -= (size_t)256 << 20)
+            if (R_SUCCEEDED(svcSetHeapSize(&addr, want))) { size = want; break; }
+        if (!size) diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_HeapAllocFailed));
+    }
+    g_heap_size_mb = size >> 20;
+    if (size >= window + ((size_t)128 << 20))
+    {
+        g_window_reserved = addr;
+        g_window_reserved_size = window;
+        addr = (char*)addr + window;
+        size -= window;
+    }
+    fake_heap_start = (char*)addr;
+    fake_heap_end = (char*)addr + size;
+}
 #endif
 
 int main(int argc, char** argv)
@@ -1166,9 +1304,13 @@ int main(int argc, char** argv)
     const char* exe = nullptr;
     const char* docs = nullptr;
 #ifdef __SWITCH__
-    // everything lives next to the NRO (hbmenu passes its path as argv[0]); sdmc:/switch/fo3 if that is missing
+    // everything lives next to the NRO (hbmenu passes its path as argv[0]); sdmc:/switch/fo3 if that is missing.
+    // Installed as an NSP there is no such folder (the executable comes from its NCA), so fall back to the SD card
+    // folder the game files were copied to.
     std::string here = argc > 0 && argv[0] && strchr(argv[0], '/') ? argv[0] : "sdmc:/switch/fo3/fo3.nro";
     here = here.substr(0, here.find_last_of('/'));
+    struct stat st_here{};
+    if (stat((here + "/Fallout3.exe").c_str(), &st_here) != 0) here = "sdmc:/switch/fo3";
     static std::string s_exe = here + "/Fallout3.exe", s_docs = here + "/docs";
     exe = s_exe.c_str();
     docs = s_docs.c_str();
@@ -1178,7 +1320,7 @@ int main(int argc, char** argv)
     g_prof_path = here + "/fnv_prof.txt";
     g_hang_path = here + "/fo3_hang.log";
     remove(g_hang_path.c_str());                     // only this run's hangs
-    logf("[switch] fnv for Switch 2 (built %s %s); folder %s\n", __DATE__, __TIME__, here.c_str());
+    logf("[switch] Fallout 3 for Switch 1 (built %s %s); folder %s\n", __DATE__, __TIME__, here.c_str());
     std::set_terminate([] {                          // an uncaught C++ exception: its message first
         const char* m = "unknown";
         try { if (auto e = std::current_exception()) std::rethrow_exception(e); }
@@ -1256,7 +1398,7 @@ int main(int argc, char** argv)
     logf("[posix] window ready; starting the game thread\n");
     // the game's main thread gets a big native stack (deep call chains during loading)
     pthread_t th;
-    if (!start_thread(&th, game_main, nullptr, 256u << 20, "game thread"))
+    if (!start_thread(&th, game_main, nullptr, (size_t)FNV_GAME_STACK_MB << 20, "game thread"))
     {
         logf("[posix] could not start the game thread\n");
         host_exit(1);

@@ -99,7 +99,7 @@ void warn_once(const std::string& m)
 
 // ---- device --------------------------------------------------------------------------------------------------------
 const int kFrames = 2;
-const uint32_t kUniformArena = 32u << 20, kVertexArena = 32u << 20, kStagingArena = 128u << 20;
+const uint32_t kUniformArena = 8u << 20, kVertexArena = 16u << 20, kStagingArena = 64u << 20;
 const uint32_t kVsConstBytes = 256 * 16, kPsConstBytes = 224 * 16;
 const int kMaxTex = 20;                       // 0..15 pixel samplers, 16..19 vertex samplers
 
@@ -695,7 +695,13 @@ void create_texture(uint32_t id, uint32_t kind, uint32_t fmt, uint32_t w, uint32
     vkGetImageMemoryRequirements(g_dev, t->img, &mr);
     if (!gpu_alloc(mr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, true, &t->mem))
     {
-        warn_once("out of video memory for textures");
+        static std::atomic<int> oom{0};
+        const int n = oom.fetch_add(1);
+        if (n < 8)
+            rlog("[vk] out of video memory for a %ux%u texture, format %u, %llu MB\n", t->w, t->h, fmt,
+                 (unsigned long long)(mr.size >> 20));
+        else if (n == 8)
+            rlog("[vk] out of video memory for textures (further failures not logged)\n");
         vkDestroyImage(g_dev, t->img, nullptr);
         t->img = VK_NULL_HANDLE;
         return;

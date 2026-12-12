@@ -1,0 +1,23 @@
+# Build output: the recompiled sources are generated from Fallout3.exe (see README), the binaries are rebuilt by
+# tools/switch/build.sh, and the NSP is produced by tools/switch/make_nsp.sh.
+out/
+dist/
+port/switch/fo3/build/
+port/switch/fo3/*.nso
+port/switch/fo3/*.nro
+port/switch/fo3/*.elf
+port/switch/fo3/*.map
+
+# Downloaded toolchains and local build helpers (vkd3d, hacBrewPack, console keys).
+local/
+hacbrewpack_backup/
+
+# Game data is never part of the repository.
+*.bsa
+*.esm
+*.exe
+Data/
+
+# Python bytecode
+__pycache__/
+*.pyc

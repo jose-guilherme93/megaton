@@ -5,7 +5,11 @@
 #include "fnv_recomp_host.h"
 
 #include <ctype.h>
+#include <stdio.h>
+#include <string.h>
 #include <wchar.h>
+
+#include <atomic>
 
 #define A(i) M32(s.esp + 4u + 4u * (i))
 #define P(i) ((char*)gptr(A(i)))
@@ -16,7 +20,26 @@ inline uint32_t rv(size_t v) { return (uint32_t)v; }
 inline uint32_t rv(const char* p) { return p ? gaddr(p) : 0; }   // a pointer into a guest string, or null
 #define R(v) (s.eax = rv(v))
 
-void fnv_i_memmove(FnvCpu& s) { memmove(P(0), CP(1), A(2)); R(A(0)); }
+void fnv_i_memmove(FnvCpu& s)
+{
+    // A negative length is a 32-bit count: 0xFFFFFF82 means ~4 GB, and memmove dereferences past the guest window.
+    // The archive stream can ask for that when its cursor is past the entry size; refuse and report instead.
+    const uint32_t n = A(2);
+    if (n > (256u << 20))
+    {
+        static std::atomic<int> warned{0};
+        if (warned++ < 8)
+        {
+            char ln[220];
+            snprintf(ln, sizeof ln, "[memmove] refused %u bytes dst %08x src %08x\n", n, A(0), A(1));
+            fnv_host_log(ln);
+        }
+        R(A(0));
+        return;
+    }
+    memmove(P(0), CP(1), n);
+    R(A(0));
+}
 void fnv_i_memset(FnvCpu& s) { memset(P(0), (int)(A(1) & 0xff), A(2)); R(A(0)); }
 void fnv_i_memcmp(FnvCpu& s) { int r = memcmp(CP(0), CP(1), A(2)); R(r < 0 ? -1 : r > 0 ? 1 : 0); }
 void fnv_i_strlen(FnvCpu& s) { R(strlen(CP(0))); }

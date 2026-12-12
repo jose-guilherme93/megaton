@@ -90,6 +90,28 @@ The first build compiles everything and takes a while; the compiler needs 1–2 
 `sh tools/switch2/build.sh port/switch2/fo3 make TSO=0 -j8` builds without the x86 store order (see fnvOunce's
 changelog; run `make clean` the same way first when switching, since make does not notice the change).
 
+## Fallout 3 for the Nintendo Switch 1
+
+A native port for the **Nintendo Switch 1** lives in [`port/switch/`](port/switch/): the same recompiled game and
+platform layer, but the console host is the Switch 1 one (guest window of 2 GB, `-D__SWITCH__`, Cortex-A57, 1280x720
+window, Vulkan via Mesa NVK on `VK_NN_vi_surface`, CPU clock 1785 MHz).
+
+```bash
+python3 tools/recomp.py --exe /path/to/Fallout3_1703.exe --shards 64
+python3 tools/gen_import_table.py --exe /path/to/Fallout3_1703.exe
+python3 tools/gen_com_tables.py
+python3 tools/gen_d3d9_caps.py
+sh tools/switch/build.sh port/switch/fo3 make -j6          # -> port/switch/fo3/fo3.nro
+sh tools/switch/build_vkd3d.sh                             # the vkd3d-shader translator
+sh tools/switch/build_hacbrewpack.sh                       # hacBrewPack -> local/tools/hacbrewpack
+sh tools/switch/make_nsp.sh                                # -> dist/fo3.nsp (title 0x0100000000ff3000)
+sh tools/switch/stage_sd.sh /mnt/sd/switch/fo3            # the game files on the SD card
+```
+
+The installable NSP (`dist/fo3.nsp`) holds the application only; the game files stay on the SD card at
+`sdmc:/switch/fo3/`: the patched `Fallout3.exe` (1.7.0.3, not part of this repository), `Fallout_default.ini` and the
+`Data/` folder of your own retail copy. See [`port/switch/README.md`](port/switch/README.md) for the details.
+
 ## Credits
 
 Built on [f3_decomp](https://github.com/momusdigital/f3_decomp), the community decompilation of the game, coordinated

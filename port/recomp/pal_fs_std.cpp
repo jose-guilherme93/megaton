@@ -4,6 +4,7 @@
 #include "pal.h"
 #endif
 
+#include <errno.h>
 #include <stdio.h>
 #include <sys/stat.h>
 
@@ -158,8 +159,26 @@ PalFile* pal_fs_open(const char* path, const char* mode)
     std::string real = norm(path);
     FILE* f = fopen(real.c_str(), mode);
 #ifdef __SWITCH__
-    if (!f) fs_trace(mode, path, real + " (failed)");
-    else if (fs_interesting(real)) fs_trace(mode, path, real);
+    if (!f)
+    {
+        const int e = errno;
+        fs_trace(mode, path, real + " (failed: " + strerror(e) + ")");
+    }
+    else if (fs_interesting(real))
+    {
+        std::string extra = real;
+        if (real.size() > 4)
+        {
+            std::string e = real.substr(real.size() - 4);
+            for (char& c : e) c = (char)tolower((unsigned char)c);
+            if (e == ".bsa")
+            {
+                struct stat st;
+                if (!stat(real.c_str(), &st)) extra += " (" + std::to_string((long long)st.st_size) + " bytes)";
+            }
+        }
+        fs_trace(mode, path, extra);
+    }
 #endif
     return (PalFile*)f;
 }
@@ -212,10 +231,13 @@ bool pal_fs_list(const char* dir, std::vector<std::string>& names)
 bool pal_fs_mkdir(const char* path)
 {
 #ifdef _WIN32
-    return _mkdir(norm(path).c_str()) == 0;
+    const bool ok = _mkdir(norm(path).c_str()) == 0;
 #else
-    return mkdir(norm(path).c_str(), 0777) == 0;
+    const bool ok = mkdir(norm(path).c_str(), 0777) == 0;
 #endif
+    if (ok) ++g_changes;    // a new directory must drop the case-insensitive listing cache (ci_known_missing would
+                            // otherwise keep reporting the new folder's contents as missing until some other write)
+    return ok;
 }
 bool pal_fs_remove(const char* path) { ++g_changes; return remove(norm(path).c_str()) == 0; }
 bool pal_fs_rename(const char* from, const char* to) { ++g_changes; return rename(norm(from).c_str(), norm(to).c_str()) == 0; }

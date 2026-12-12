@@ -1,0 +1,8 @@
+# Host-side table generation for fo3Ounce: the mingw-w64 i686 headers/import libraries that
+# tools/gen_import_table.py and tools/gen_d3d9_caps.py read (the build image itself has LLVM and clang).
+#   podman build -t fo3-tables -f tools/switch/Containerfile.tables tools/switch
+FROM fo3-switch-dev
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends mingw-w64-i686-dev && \
+    rm -rf /var/lib/apt/lists/*

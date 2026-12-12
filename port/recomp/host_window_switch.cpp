@@ -1,0 +1,366 @@
+// Switch 1 window layer for host_posix.cpp (the console counterpart of host_window_sdl.cpp): the Vulkan surface on the
+// default display window (VK_NN_vi_surface, Mesa NVK over libnx nv services), the controllers as XInput pad 0
+// (pal_user.cpp pal_gamepad_set), and the DirectSound mix (pal_dsound.cpp's ring) played through audout.
+//
+// Buttons go by label (Nintendo style): Switch A is XInput A (accept), B is B (back), X is X, Y is Y, so the game's
+// prompts name the button to press by its letter. + is Start, - is Back, ZL/ZR are the triggers.
+//
+// Options: fo3_settings.ini next to fo3.nro (written with the defaults on first start), read at start-up.
+#include <malloc.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <switch.h>
+
+#include <atomic>
+#include <set>
+#include <string>
+
+#define VK_USE_PLATFORM_VI_NN 1
+#include "pal.h"
+#include "pal_d3d9.h"
+#include "pal_fs.h"
+#include "pal_sound.h"
+#include "renderer_vk.h"
+
+void host_flush_log();                              // host_posix.cpp
+void profiler_start(bool on);                       // host_posix.cpp
+void host_thread_place(int role);                   // host_posix.cpp
+
+namespace {
+PadState g_pad;
+
+VkSurfaceKHR make_surface(VkInstance inst, void*)
+{
+    VkViSurfaceCreateInfoNN ci{VK_STRUCTURE_TYPE_VI_SURFACE_CREATE_INFO_NN};
+    ci.window = nwindowGetDefault();
+    VkSurfaceKHR s = VK_NULL_HANDLE;
+    auto create = (PFN_vkCreateViSurfaceNN)vkGetInstanceProcAddr(inst, "vkCreateViSurfaceNN");
+    if (!create || create(inst, &ci, nullptr, &s) != VK_SUCCESS) return VK_NULL_HANDLE;
+    return s;
+}
+
+void renderer_thread(void*) { host_thread_place(2); rvk_run(); }   // its own core (host_posix.cpp)
+
+// ---- audio: the mixer's ring (48 kHz stereo float) converted to s16 and queued to audout --------------------------
+const uint32_t kAudioFrames = 1024;                 // per buffer (~21 ms); three in flight
+const int kAudioBuffers = 3;
+AudioOutBuffer g_abuf[kAudioBuffers];
+
+void fill(int16_t* dst)
+{
+    PalAudioRing* r = pal_sound_ring();
+    uint32_t rd = __atomic_load_n(&r->read, __ATOMIC_ACQUIRE), w = __atomic_load_n(&r->write, __ATOMIC_ACQUIRE);
+    uint32_t have = w - rd < kAudioFrames ? w - rd : kAudioFrames;
+    const float* ring = (const float*)gptr(r->data);
+    auto s16 = [](float v) { v = v < -1.f ? -1.f : v > 1.f ? 1.f : v; return (int16_t)(v * 32767.f); };
+    for (uint32_t i = 0; i < have; ++i)
+    {
+        uint32_t at = (rd + i) % r->frames;
+        dst[2 * i] = s16(ring[2 * at]);
+        dst[2 * i + 1] = s16(ring[2 * at + 1]);
+    }
+    memset(dst + 2 * have, 0, (kAudioFrames - have) * 4);     // underrun: silence
+    __atomic_store_n(&r->read, rd + have, __ATOMIC_RELEASE);
+}
+
+void audio_thread(void*)
+{
+    for (;;)
+    {
+        AudioOutBuffer* done = nullptr;
+        u32 count = 0;
+        if (R_FAILED(audoutWaitPlayFinish(&done, &count, UINT64_MAX)) || !done) continue;
+        fill((int16_t*)done->buffer);
+        audoutAppendAudioOutBuffer(done);
+    }
+}
+
+void open_audio()
+{
+    fnv_host_log("[switch] opening audio\n");
+    Result r = audoutInitialize();
+    fnv_host_log(R_SUCCEEDED(r) ? "[switch] audout service open\n" : "[switch] audout service failed\n");
+    if (R_SUCCEEDED(r)) r = audoutStartAudioOut();
+    if (R_FAILED(r))
+    {
+        char m[96];
+        snprintf(m, sizeof m, "[switch] no audio (audout %#x)\n", r);
+        fnv_host_log(m);
+        return;
+    }
+    pal_sound_enable(16384, 4096);
+    const size_t bytes = (kAudioFrames * 4 + 0xfff) & ~(size_t)0xfff;
+    for (AudioOutBuffer& b : g_abuf)
+    {
+        b.next = nullptr;
+        b.buffer = memalign(0x1000, bytes);
+        b.buffer_size = bytes;
+        b.data_size = kAudioFrames * 4;
+        b.data_offset = 0;
+        memset(b.buffer, 0, bytes);
+        audoutAppendAudioOutBuffer(&b);
+    }
+    fnv_host_spawn(audio_thread, nullptr);
+    char m[96];
+    snprintf(m, sizeof m, "[switch] audio %u Hz, %u channels\n", audoutGetSampleRate(), audoutGetChannelCount());
+    fnv_host_log(m);
+}
+
+// ---- controller ------------------------------------------------------------------------------------------------------
+void poll_pad()
+{
+    padUpdate(&g_pad);
+    if (!padIsConnected(&g_pad)) { pal_gamepad_set(false, 0, 0, 0, 0, 0, 0, 0); return; }
+    u64 k = padGetButtons(&g_pad);
+    uint16_t b = 0;
+    if (k & HidNpadButton_Up) b |= 0x0001;
+    if (k & HidNpadButton_Down) b |= 0x0002;
+    if (k & HidNpadButton_Left) b |= 0x0004;
+    if (k & HidNpadButton_Right) b |= 0x0008;
+    if (k & HidNpadButton_Plus) b |= 0x0010;
+    if (k & HidNpadButton_Minus) b |= 0x0020;
+    if (k & HidNpadButton_StickL) b |= 0x0040;
+    if (k & HidNpadButton_StickR) b |= 0x0080;
+    if (k & HidNpadButton_L) b |= 0x0100;
+    if (k & HidNpadButton_R) b |= 0x0200;
+    if (k & HidNpadButton_A) b |= 0x1000;           // A -> XInput A
+    if (k & HidNpadButton_B) b |= 0x2000;           // B -> XInput B
+    if (k & HidNpadButton_X) b |= 0x4000;           // X -> XInput X
+    if (k & HidNpadButton_Y) b |= 0x8000;           // Y -> XInput Y
+    HidAnalogStickState l = padGetStickPos(&g_pad, 0), r = padGetStickPos(&g_pad, 1);
+    auto c = [](s32 v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); };   // both: y points up
+    pal_gamepad_set(true, b, (k & HidNpadButton_ZL) ? 255 : 0, (k & HidNpadButton_ZR) ? 255 : 0, c(l.x), c(l.y), c(r.x),
+                    c(r.y));
+}
+// fo3_settings.ini beside fo3.nro: "key=value" lines, # comments. Missing: written with the defaults.
+void load_settings()
+{
+    std::string dir = fnv_host_exe_path();
+    dir = dir.substr(0, dir.find_last_of('/'));
+    const std::string path = dir + "/fo3_settings.ini";
+    bool show_fps = false, profile = true, threads = true;
+    std::string graphics = "medium";
+    int frames_ahead = 2;
+    std::string barriers = "all";                   // GPU pipeline barriers: all (safe) | fine (scoped)
+    std::string layouts = "general";                // image layouts: general (safe) | optimal (compressed)
+    std::string crash = "on";                        // crash logging: flush the log every frame so a crash keeps its tail
+    std::set<std::string> seen;                     // the options the file has
+    if (FILE* f = fopen(path.c_str(), "r"))
+    {
+        char line[256];
+        while (fgets(line, sizeof line, f))
+        {
+            char key[64], val[64];
+            if (line[0] == '#' || sscanf(line, " %63[^= ] = %63s", key, val) != 2) continue;
+            const int v = atoi(val);
+            if (!strcmp(key, "show_fps")) show_fps = v != 0;
+            if (!strcmp(key, "profile")) profile = v != 0;
+            if (!strcmp(key, "threads")) threads = v != 0;
+            if (!strcmp(key, "graphics")) graphics = val;
+            if (!strcmp(key, "frames_ahead")) frames_ahead = v < 1 ? 1 : v > 3 ? 3 : v;
+            if (!strcmp(key, "barriers")) barriers = val;      // all | fine (scoped GPU barriers)
+            if (!strcmp(key, "layouts")) layouts = val;        // general | optimal (image layouts)
+            if (!strcmp(key, "crash_log")) crash = val;        // on | off (flush the log every frame)
+            seen.insert(key);
+        }
+        fclose(f);
+    }
+    // options missing from the file (a new option, or no file yet) are added with their defaults and notes
+    static const struct { const char* key; const char* text; } kDefaults[] = {
+        {"show_fps", "# show_fps: 1 shows the frames-per-second counter in the top-left corner, 0 hides it\nshow_fps=0\n"},
+        {"profile", "# profile: 1 writes where the game's time goes to fo3.log every 10 seconds (for performance work), "
+                    "0 stops it\nprofile=1\n"},
+        {"graphics", "# graphics: low, medium, high or ultra. low and medium are the game's own Low and Medium presets, minus\n"
+                     "#   their texture, HDR and filtering cuts (the console's GPU has room; its CPU does not). high: the\n"
+                     "#   game's defaults. ultra: its Very High preset (longest view distances, shadows, full water), the\n"
+                     "#   most work for the CPU. medium is the default on Switch 1\ngraphics=medium\n"},
+        {"frames_ahead", "# frames_ahead: how many frames the game may prepare while the screen is still being drawn: 2 is "
+                         "smoother,\n#   1 has the least input delay\nframes_ahead=2\n"},
+        {"threads", "# threads: 1 runs the game's AI, particles, blood and face animation on their own threads (the game's "
+                    "own\n#   switches, off in its default settings), freeing the main thread; 0 if it proves unstable\n"
+                    "threads=1\n"},
+        {"barriers", "# barriers: GPU pipeline barriers between render passes. all = a full stop (safe, default); fine =\n"
+                     "#   scoped to the stages that actually conflict (less GPU stalling). A performance toggle only.\n"
+                     "barriers=all\n"},
+        {"layouts", "# layouts: GPU image layouts. general = one layout for everything (safe, default); optimal = per-use\n"
+                    "#   layouts (color/depth attachment, shader-read) so the GPU can compress render targets and depth.\n"
+                    "#   A performance toggle; the image is identical either way.\nlayouts=general\n"},
+        {"crash_log", "# crash_log: on (default) flushes fo3.log to the card every frame, so if the game crashes the log\n"
+                      "#   keeps the final moments (and any GPU-fault detail) instead of losing the last second. off keeps\n"
+                      "#   the once-a-second flush (a few fewer card writes); turn off only once crashes are sorted.\ncrash_log=on\n"},
+    };
+    std::string add;
+    for (auto& d : kDefaults)
+        if (!seen.count(d.key)) add += d.text;
+    if (!add.empty())
+        if (FILE* f = fopen(path.c_str(), "a"))
+        {
+            if (seen.empty()) fputs("# Fallout 3 for Switch 1: options, read when the game starts\n", f);
+            fputs(add.c_str(), f);
+            fclose(f);
+        }
+    rvk_show_fps(show_fps);
+    profiler_start(profile);
+    // graphics and threads: answered as INI overrides when the game reads its settings (pal_kernel.cpp, FNV_INI)
+    static const char* const kLow =
+        "iMaxDecalsPerFrame:Display=2;iActorShadowCountInt:Display=2;iActorShadowCountExt:Display=2;"
+        "fSpecularLODStartFade:Display=200;fShadowLODStartFade:Display=100;fLightLODStartFade:Display=200;"
+        "bDrawShadows:Display=0;fLODFadeOutMultActors:LOD=2.5;fLODFadeOutMultObjects:LOD=2.5;fLODFadeOutMultItems:LOD=3;"
+        "fTreeLoadDistance:TerrainManager=0;fBlockLoadDistanceLow:TerrainManager=25000;"
+        "fSplitDistanceMult:TerrainManager=0.75;fHighBlockLoadDistanceLow:TerrainManager=20000;"
+        "fGrassStartFadeDistance:Grass=0;bUseWaterRefractions:Water=0;bUseWaterReflections:Water=0;"
+        "bUseWaterDisplacements:Water=0;bUseWaterDepth:Water=0;bDoDepthOfField:Imagespace=0";
+    static const char* const kMedium =
+        "iMaxDecalsPerFrame:Display=5;iActorShadowCountInt:Display=4;iActorShadowCountExt:Display=2;"
+        "fSpecularLODStartFade:Display=500;fShadowLODStartFade:Display=200;fLightLODStartFade:Display=1000;"
+        "fLODFadeOutMultActors:LOD=2.5;fLODFadeOutMultObjects:LOD=2.5;fLODFadeOutMultItems:LOD=3.5;"
+        "fTreeLoadDistance:TerrainManager=25000;fBlockLoadDistanceLow:TerrainManager=50000;"
+        "fGrassStartFadeDistance:Grass=3000;bDoDepthOfField:Imagespace=0";
+    // the game's Very High preset, without its multisampling (the renderer has none)
+    static const char* const kUltra =
+        "iMaxDecalsPerFrame:Display=10;iMaxAnisotropy:Display=15;iActorShadowCountInt:Display=6;"
+        "iActorShadowCountExt:Display=6;fSpecularLODStartFade:Display=2000;fShadowLODStartFade:Display=1000;"
+        "fLightLODStartFade:Display=3500;bDrawShadows:Display=1;iShadowFilter:Display=2;"
+        "iShadowMapResolution:Display=1024;fLODFadeOutMultActors:LOD=15;fLODFadeOutMultObjects:LOD=15;"
+        "fLODFadeOutMultItems:LOD=15;fTreeLoadDistance:TerrainManager=40000;fBlockLoadDistanceLow:TerrainManager=50000;"
+        "fBlockLoadDistance:TerrainManager=125000;fSplitDistanceMult:TerrainManager=1.5;"
+        "fHighBlockLoadDistanceLow:TerrainManager=20000;b30GrassVS:Grass=1;fGrassStartFadeDistance:Grass=7000;"
+        "bDoDepthOfField:Imagespace=1;iRadialBlurLevel:Imagespace=2;bUseWaterRefractions:Water=1;"
+        "bUseWaterReflections:Water=1;bUseWaterReflectionBlur:Water=1;bUseWaterDisplacements:Water=1;"
+        "bUseWaterDepth:Water=1;iWaterReflectWidth:Water=1024;iWaterReflectHeight:Water=1024;iWaterBlurAmount:Water=4;"
+        "bAutoWaterSilhouetteReflections:Water=0;bForceHighDetailReflections:Water=1;bDoHighDynamicRange:BlurShaderHDR=1";
+    static const char* const kThreads =
+        "bUseThreadedAI:General=1;bUseThreadedMorpher:General=1;bUseThreadedBlood:General=1;"
+        "bUseThreadedParticleSystem:General=1";
+    std::string ini = graphics == "low" ? kLow : graphics == "medium" ? kMedium : graphics == "ultra" ? kUltra : "";
+    if (threads) ini += std::string(ini.empty() ? "" : ";") + kThreads;
+    if (!ini.empty()) setenv("FNV_INI", ini.c_str(), 1);
+    setenv("FNV_FRAMES_AHEAD", std::to_string(frames_ahead).c_str(), 1);
+    setenv("FNV_BARRIER", barriers.c_str(), 1);     // renderer_vk.cpp reads this (fine_barriers())
+    setenv("FNV_LAYOUTS", layouts.c_str(), 1);       // renderer_vk.cpp reads this (optimal_layouts())
+    setenv("FNV_CRASH_LOG", crash == "off" ? "0" : "1", 1);   // renderer_vk.cpp reads this (crash_log())
+    char m[224];
+    snprintf(m, sizeof m, "[switch] settings: show_fps=%d profile=%d graphics=%s threads=%d frames_ahead=%d barriers=%s layouts=%s crash_log=%s\n",
+             show_fps ? 1 : 0, profile ? 1 : 0, graphics.c_str(), threads ? 1 : 0, frames_ahead, barriers.c_str(), layouts.c_str(), crash.c_str());
+    fnv_host_log(m);
+#if defined(FNV_TSO_BUILD) && FNV_TSO_BUILD
+    fnv_host_log("[switch] x86 store order: on (the game's stores are release stores)\n");
+#else
+    fnv_host_log("[switch] x86 store order: off\n");
+#endif
+}
+// The CPU bus clock. libnx starts a homebrew app at the system default (1020 MHz on the Switch 1 in handheld mode),
+// not the rate the hardware can sustain, and FNV is bound on its main thread, so the game runs the CPU well below
+// spec. This opens a clkrst session on the CPU bus, asks the device for the clock rates it actually supports, and
+// sets the highest (1785 MHz). The session is kept open for the life of the process (closing it lets the clock fall
+// back). GPU and memory (EMC) clocks are deliberately left at their defaults: they share a power/thermal budget with
+// the CPU, and forcing them to maximum has made other Switch homebrew ports slower, not faster.
+ClkrstSession g_cpu_clk;
+bool g_cpu_clk_open = false;
+uint32_t g_cpu_target = 0;                           // the rate we set, re-applied after HOME/dock reset it
+void raise_cpu_clock()
+{
+    Result r = clkrstInitialize();
+    if (R_FAILED(r)) { char m[96]; snprintf(m, sizeof m, "[switch] clkrst init failed (%#x); CPU stays at default\n", r); fnv_host_log(m); return; }
+    r = clkrstOpenSession(&g_cpu_clk, PcvModuleId_CpuBus, 3);
+    if (R_FAILED(r)) { char m[96]; snprintf(m, sizeof m, "[switch] clkrst CPU session failed (%#x); CPU stays at default\n", r); clkrstExit(); return; }
+    g_cpu_clk_open = true;
+    uint32_t before = 0;
+    clkrstGetClockRate(&g_cpu_clk, &before);
+    // the rates the device will accept, highest last (fall back to a known Switch 1 CPU rate if the list is empty)
+    uint32_t rates[32]; s32 count = 0; PcvClockRatesListType type = PcvClockRatesListType_Invalid;
+    uint32_t target = 0;
+    if (R_SUCCEEDED(clkrstGetPossibleClockRates(&g_cpu_clk, rates, 32, &type, &count)) && count > 0)
+        for (s32 i = 0; i < count; ++i) if (rates[i] > target) target = rates[i];
+    if (!target) target = 1785000000u;              // Switch 1 CPU ceiling if enumeration is unavailable
+    g_cpu_target = target;
+    r = clkrstSetClockRate(&g_cpu_clk, target);
+    uint32_t after = 0;
+    clkrstGetClockRate(&g_cpu_clk, &after);
+    char m[160];
+    snprintf(m, sizeof m, "[switch] CPU clock %u -> %u MHz (requested %u, %s%d rates offered)\n",
+             before / 1000000u, after / 1000000u, target / 1000000u, R_FAILED(r) ? "set failed, " : "", count);
+    fnv_host_log(m);
+}
+// The system drops the CPU clock back to default across a HOME-menu suspend or a dock/undock. Called when the game
+// regains focus, this puts it back. Cheap, and a no-op if the clock never moved.
+void reapply_cpu_clock()
+{
+    if (!g_cpu_clk_open || !g_cpu_target) return;
+    uint32_t now = 0;
+    clkrstGetClockRate(&g_cpu_clk, &now);
+    if (now == g_cpu_target) return;
+    clkrstSetClockRate(&g_cpu_clk, g_cpu_target);
+    uint32_t after = 0;
+    clkrstGetClockRate(&g_cpu_clk, &after);
+    char m[112];
+    snprintf(m, sizeof m, "[switch] CPU clock re-applied after resume: %u -> %u MHz\n", now / 1000000u, after / 1000000u);
+    fnv_host_log(m);
+}
+
+} // namespace
+
+// Starts the renderer (and audio) before the game starts. false: no usable Vulkan (the host then runs headless).
+bool host_window_open()
+{
+    raise_cpu_clock();                              // run the main thread at the rate the hardware actually supports
+    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    padInitializeDefault(&g_pad);
+    // closing from HOME (or the system shutting down) asks first instead of ending the process at once: the loop
+    // below then lets a save that is being put in place finish, and flushes the log (pal_fs_quiesce)
+    appletLockExit();
+    NWindow* win = nwindowGetDefault();
+    const uint32_t w = 1280, h = 720;               // the handheld screen's native size (docked: scaled to 1080p)
+    nwindowSetDimensions(win, w, h);
+    static const char* const exts[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_NN_VI_SURFACE_EXTENSION_NAME};
+    RvkWindow rw{exts, 2, make_surface, nullptr, w, h};
+    if (!rvk_init(rw)) return false;
+    load_settings();
+    pal_d3d_enable_ring(64u << 20);
+    fnv_host_log("[switch] draw ring ready\n");
+    fnv_host_spawn(renderer_thread, nullptr);
+    fnv_host_log("[switch] renderer thread started\n");
+    open_audio();
+    return true;
+}
+
+// The applet loop on the process's main thread: polls the controller (~200 Hz) until the user closes the program
+// from the HOME menu. Never returns.
+static std::atomic<int> g_quit_code{-1};
+static std::atomic<bool> g_loop_running{false};
+// the game asked to quit (Exit Game ends in ExitProcess on the game's thread): the process's main thread ends it, the
+// same way as closing from HOME, so the applet exit lock is released and hbmenu comes back
+bool host_window_request_exit(int code)
+{
+    if (!g_loop_running) return false;
+    int none = -1;
+    g_quit_code.compare_exchange_strong(none, code);
+    return true;
+}
+[[noreturn]] void host_window_loop()
+{
+    g_loop_running = true;
+    AppletFocusState focus = appletGetFocusState();
+    while (g_quit_code < 0 && appletMainLoop())
+    {
+        const AppletFocusState f = appletGetFocusState();
+        if (f == AppletFocusState_InFocus && focus != AppletFocusState_InFocus)
+        {
+            reapply_cpu_clock();                     // HOME/dock reset the CPU clock while we were away; restore it
+        }
+        focus = f;
+        poll_pad();
+        svcSleepThread(5000000);
+    }
+    int code = g_quit_code < 0 ? 0 : g_quit_code.load();
+    fnv_host_log(g_quit_code < 0 ? "[switch] closed from HOME: finishing file writes\n"
+                                 : "[switch] the game quit: finishing file writes\n");
+    pal_fs_quiesce();                                // waits for a save being put in place; blocks new ones
+    host_flush_log();
+    appletUnlockExit();
+    _exit(code);                                     // libnx closes its services and returns to hbmenu; no C++
+                                                     // destructors while the game's threads still run
+}

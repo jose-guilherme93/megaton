@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <deque>
+#include <malloc.h>
 #include <mutex>
 #include <stdio.h>
 #include <stdlib.h>
@@ -72,6 +73,12 @@ void log_stats(const char* why)
              (unsigned long long)(g.largest_free >> 20), (unsigned long long)g.blocks_used,
              (unsigned long long)g_live.load(), (unsigned long long)(q >> 20), (unsigned long long)g_n_fallback.load());
     fnv_host_log(ln);
+#ifdef __SWITCH__
+    const struct mallinfo mi = mallinfo();
+    snprintf(ln, sizeof ln, "[memmgr] host heap %llu MB used of %llu MB\n",
+             (unsigned long long)((uint64_t)mi.uordblks >> 20), (unsigned long long)((uint64_t)mi.arena >> 20));
+    fnv_host_log(ln);
+#endif
 }
 
 uint32_t trap()                                  // a guest page whose every word is its own address
@@ -160,6 +167,56 @@ void fnv_memmgr_explain(const char* reg, uint32_t v)
 }
 
 // MemoryManager::Allocate(size)
+static bool guest_readable(uint32_t p, uint32_t n)
+{
+    return p >= 0x10000u && (uint64_t)p + n <= 0x80000000ull;   // one mapping; only the first page is revoked
+}
+
+static void log_word_rows(const char* what, uint32_t p, int rows)
+{
+    if (!guest_readable(p, (uint32_t)rows * 16)) return;
+    char ln[256];
+    snprintf(ln, sizeof ln, "[memmgr]   %s %08x:\n", what, p);
+    fnv_host_log(ln);
+    for (int r = 0; r < rows; ++r)
+    {
+        int o = snprintf(ln, sizeof ln, "[memmgr]    ");
+        for (int i = 0; i < 4; ++i) o += snprintf(ln + o, sizeof ln - o, " %08x", M32(p + r * 16 + i * 4));
+        snprintf(ln + o, sizeof ln - o, "\n");
+        fnv_host_log(ln);
+    }
+}
+
+// A big request means something went wrong upstream (the game sizes its own pools from values we feed it), so dump the
+// registers, the caller's stack, the objects near the arguments and the return-address candidates: enough to name the
+// function and the field that produced the size without another boot.
+static void log_big_alloc(FnvCpu& s, uint32_t size)
+{
+    char ln[320];
+    snprintf(ln, sizeof ln,
+             "[memmgr] allocate %u MB (%u bytes); eax=%08x ebx=%08x ecx=%08x edx=%08x esi=%08x edi=%08x ebp=%08x\n",
+             size >> 20, size, s.eax, s.ebx, s.ecx, s.edx, s.esi, s.edi, s.ebp);
+    fnv_host_log(ln);
+    log_word_rows("stack", s.esp, 4);
+    log_word_rows("edi", s.edi, 3);
+    log_word_rows("esi", s.esi, 3);
+    log_word_rows("ebx", s.ebx, 3);
+    log_word_rows("obj 06882840", 0x06882840u, 4);
+    int n = 0, o = 0;
+    o += snprintf(ln, sizeof ln, "[memmgr]   frames:");
+    for (uint32_t i = 0; i < 64 && n < 8; ++i)
+    {
+        const uint32_t v = M32(s.esp + 4 * i);
+        if (v >= kTextLo && v < kTextHi && M8(v - 5) == 0xe8u)
+        {
+            o += snprintf(ln + o, sizeof ln - o, " %08x", v);
+            ++n;
+        }
+    }
+    snprintf(ln + o, sizeof ln - o, "\n");
+    fnv_host_log(ln);
+}
+
 void f_0086b930(FnvCpu& s_)
 {
     if (!on()) return fo_0086b930(s_);
@@ -167,7 +224,12 @@ void f_0086b930(FnvCpu& s_)
     FnvCpu& s = s_;
     const uint32_t esp = s.esp, size = M32(esp + 4);
     trap();
-    uint32_t p = 0;
+    uint32_t p = 0, d1 = 0, d2 = 0;
+    if (size >= (32u << 20))
+    {
+        callers(esp, d1, d2);
+        log_big_alloc(s, size);
+    }
     const uint64_t n = g_n_alloc.fetch_add(1, std::memory_order_relaxed) + 1;
     if ((n & ((1u << 21) - 1)) == 0) log_stats("periodic");          // every ~2M allocations
     uint32_t a = size <= 0xfffff000u - kHdr ? fnv_galloc(user_size(size) + kHdr, false) : 0;
@@ -177,13 +239,31 @@ void f_0086b930(FnvCpu& s_)
         a = fnv_galloc(user_size(size) + kHdr, false);
         if (!a)
         {
+            // A single block >= 1 GB cannot be served by this heap: the game's own allocator draws on the same pages,
+            // so the only thing its fallback can do is run the out-of-memory purge (0x6e2080 -> 0x434d90), which
+            // faults at guest 0xfffffffc on a half-built TESMain. Refuse instead of crashing in the purge.
+            if (size >= (1024u << 20))
+            {
+                if (g_log_oom.fetch_add(1) < 16)
+                {
+                    char ln[160];
+                    snprintf(ln, sizeof ln, "[memmgr] REFUSED %u byte allocation from %08x/%08x (no purge fallback)\n",
+                             size, d1, d2);
+                    fnv_host_log(ln);
+                    log_stats("oversized request refused");
+                }
+                s.eax = 0;
+                s.esp = esp + 8;                                     // ret 4
+                FNV_PROF_LEAVE();
+                return;
+            }
             // still none: let the game's own allocator have it (its pools, and its out-of-memory handler that purges
             // caches). Its blocks are foreign to Deallocate/Size here and go back to it.
             if (g_log_oom.fetch_add(1) < 16)
             {
                 char ln[128];
-                snprintf(ln, sizeof ln, "[memmgr] OUT OF MEMORY allocating %u bytes: falling back to the game's allocator\n",
-                         size);
+                snprintf(ln, sizeof ln, "[memmgr] OUT OF MEMORY allocating %u bytes from %08x/%08x: falling back to the game's allocator\n",
+                         size, d1, d2);
                 fnv_host_log(ln);
                 log_stats("out of memory");
             }
