@@ -1,3 +1,9 @@
+> **This repository is the Nintendo Switch 1 port.** It is based on [Bugel/fo3Ounce](https://github.com/Bugel/fo3Ounce),
+> the Switch 2 port, and the text below describes that base port and its build steps, which the Switch 1 build shares.
+> The Switch 1 target lives in [`port/switch/`](port/switch/) (details in [`port/switch/README.md`](port/switch/README.md)):
+> a 2 GB guest window, a 1280x720 window, Vulkan through Mesa NVK, and an installable NSP titled `0100000000ff3000`
+> that reads the game files from `sdmc:/switch/fo3/`.
+
 # Fallout 3 for Switch 2
 
 Fallout 3 running natively on the Nintendo Switch 2 as homebrew.
