@@ -386,7 +386,9 @@ struct Shader
     std::string name;
 };
 
-VkPipelineCache g_pcache = VK_NULL_HANDLE;     // NVK/Mesa keep compiled pipelines here (and back it with its disk cache)
+VkPipelineCache g_pcache = VK_NULL_HANDLE;
+std::atomic<uint32_t> g_pipe_total{0}, g_pipe_compiled{0};
+std::atomic<double> g_last_compile{0};     // NVK/Mesa keep compiled pipelines here (and back it with its disk cache)
 std::unordered_map<uint32_t, std::unique_ptr<Tex>> g_tex;
 std::unordered_map<uint32_t, std::unique_ptr<Buf>> g_buf;
 std::unordered_map<uint32_t, std::unique_ptr<Shader>> g_sh;
@@ -1273,12 +1275,19 @@ VkPipeline pipeline_slow(VkShaderModule vsm, VkShaderModule psm, VLayout* L, VkP
     pi.pDynamicState = &dy;
     pi.layout = g_pipe_layout;
     VkPipeline p = VK_NULL_HANDLE;
+    const double t_create = perf_now();
     if (vkCreateGraphicsPipelines(g_dev, g_pcache, 1, &pi, nullptr, &p) != VK_SUCCESS)
     {
         warn_once("pipeline creation failed");
         p = VK_NULL_HANDLE;
     }
     ++g_stats.pipelines;
+    ++g_pipe_total;
+    if (p && perf_now() - t_create > 0.05)         // a real compile, not a cache hit
+    {
+        ++g_pipe_compiled;
+        g_last_compile = perf_now();
+    }
     g_pipes[key] = p;
     return p;
 }
@@ -2165,6 +2174,10 @@ void menu_blit(VkImage sw)
     fnv_host_guest_heap(&st.heap_free_mb, &st.heap_total_mb);
     st.proc_free_mb = fnv_host_free_mb();
     st.preset = getenv("FNV_GRAPHICS");
+    st.shaders_total = g_pipe_total;
+    st.shaders_compiled = g_pipe_compiled;
+    st.compiling = perf_now() - g_last_compile.load() < 1.0;
+    st.first_run = getenv("FNV_FIRST_RUN") != nullptr;
     st.cpu_mhz = fnv_host_cpu_mhz;
     st.gpu_mhz = fnv_host_gpu_mhz;
     st.emc_mhz = fnv_host_emc_mhz;

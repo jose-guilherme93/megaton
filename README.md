@@ -86,6 +86,10 @@ it with **B** or the same combo.
   settings, a memory/firmware report and the hang log
 - **Quit to home menu** — asks for a second press (unsaved progress is lost)
 
+The first boot after installing a build **compiles the game's shaders and pipelines** (the stats panel says
+`COMPILING SHADER` / `FIRST RUN`). They are cached in `sdmc:/switch/megaton/mesa-cache/`, so later boots reuse them and
+the hitches go away. Deleting that folder forces a full recompile.
+
 Telemetry stays on your SD card; nothing is uploaded by Megaton. When something goes wrong, send the newest
 `telemetry/<date-time>/` folder (or just `megaton.log`) with a short description — that is what makes the fixes possible.
 

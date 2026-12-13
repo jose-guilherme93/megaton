@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -548,6 +549,19 @@ bool host_window_open()
         std::string dir = fnv_host_exe_path();
         dir = dir.substr(0, dir.find_last_of('/')) + "/mesa-cache";
         mkdir(dir.c_str(), 0777);
+        // an empty cache means this boot compiles every shader/pipeline: say so on screen and in the log
+        bool empty = true;
+        if (DIR* d = opendir(dir.c_str()))
+        {
+            while (struct dirent* e = readdir(d))
+                if (e->d_name[0] != '.') { empty = false; break; }
+            closedir(d);
+        }
+        if (empty)
+        {
+            setenv("FNV_FIRST_RUN", "1", 1);
+            fnv_host_log("[vk] first run: the shader cache is empty; this session compiles shaders as it goes\n");
+        }
         setenv("MESA_SHADER_CACHE_DIR", dir.c_str(), 1);
         setenv("MESA_SHADER_CACHE_MAX_SIZE", "1G", 1);
         setenv("MESA_SHADER_CACHE_DISABLE", "false", 1);

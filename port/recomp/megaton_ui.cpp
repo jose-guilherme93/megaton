@@ -14,7 +14,7 @@
 namespace {
 
 const uint32_t kW = 960, kH = 540;                   // the menu
-const uint32_t kStatsW = 480, kStatsH = 126;         // the stats panel (1:1 at the top-left)
+const uint32_t kStatsW = 480, kStatsH = 148;         // the stats panel (1:1 at the top-left)
 constexpr uint32_t rgb(uint32_t r, uint32_t g, uint32_t b) { return 0xff000000u | (r << 16) | (g << 8) | b; }
 const uint32_t kBg = rgb(16, 20, 26), kPanel = rgb(26, 33, 42), kLine = rgb(45, 57, 71), kAmber = rgb(232, 163, 61),
                kText = rgb(233, 239, 246), kDim = rgb(140, 154, 170), kDark = rgb(20, 24, 30), kSel = rgb(38, 51, 64);
@@ -371,6 +371,14 @@ void draw_stats()
     char l4[64];
     snprintf(l4, sizeof l4, "CPU %u  GPU %u  EMC %u MHZ", g_stats.cpu_mhz, g_stats.gpu_mhz, g_stats.emc_mhz);
     draw_text(px, (int)kStatsW, (int)kStatsH, 10, 98, 2, kDim, l4);
+    char l5[80];
+    if (g_stats.compiling)
+        snprintf(l5, sizeof l5, "COMPILING SHADER %u...", g_stats.shaders_compiled + 1);
+    else if (g_stats.first_run)
+        snprintf(l5, sizeof l5, "FIRST RUN: %u SHADERS, CACHED NEXT", g_stats.shaders_compiled);
+    else
+        snprintf(l5, sizeof l5, "SHADERS %u COMPILED / %u PIPELINES", g_stats.shaders_compiled, g_stats.shaders_total);
+    draw_text(px, (int)kStatsW, (int)kStatsH, 10, 120, 2, g_stats.compiling ? kAmber : kDim, l5);
     ++g_version;
 }
 
