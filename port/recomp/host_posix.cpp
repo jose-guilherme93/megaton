@@ -1279,11 +1279,11 @@ extern "C" void __libnx_initheap(void)
     }
     else
     {
-        // Ask for the window plus a fixed host heap, not for every byte the kernel will grant: nvmap allocations
-        // (Vulkan textures, buffers, swapchain) count against the same process budget, and claiming the whole rest
-        // for newlib left the renderer only ~100 MB and made texture creation fail at boot. 512 MB covers the 128 MB
-        // game-thread stack, file buffers and the renderer's C++ state.
-        const size_t host = (size_t)512 << 20;
+        // Ask for the window plus the host heap the port has always run with: the newlib allocator serves the game
+        // thread's 128 MB stack, the file buffers and Mesa's own state (NVK allocates a few hundred MB before the game
+        // even starts). Claiming less left the game thread without a stack and its worker threads unable to start
+        // (black screen, audio only). The kernel refuses what does not fit, hence the loop.
+        const size_t host = (size_t)1024 << 20;
         for (size_t want = window + host; want >= ((size_t)256 << 20); want -= (size_t)256 << 20)
             if (R_SUCCEEDED(svcSetHeapSize(&addr, want))) { size = want; break; }
         if (!size) diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_HeapAllocFailed));
