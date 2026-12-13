@@ -2154,6 +2154,9 @@ void menu_blit(VkImage sw)
     fnv_host_guest_heap(&st.heap_free_mb, &st.heap_total_mb);
     st.proc_free_mb = fnv_host_free_mb();
     st.preset = getenv("FNV_GRAPHICS");
+    st.cpu_mhz = fnv_host_cpu_mhz;
+    st.gpu_mhz = fnv_host_gpu_mhz;
+    st.emc_mhz = fnv_host_emc_mhz;
     megaton_tick(st);
     g_overlay_panel = false;
     uint32_t w = 0, h = 0;

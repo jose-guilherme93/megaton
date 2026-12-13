@@ -14,7 +14,7 @@
 namespace {
 
 const uint32_t kW = 960, kH = 540;                   // the menu
-const uint32_t kStatsW = 460, kStatsH = 104;         // the stats panel (1:1 at the top-left)
+const uint32_t kStatsW = 480, kStatsH = 126;         // the stats panel (1:1 at the top-left)
 constexpr uint32_t rgb(uint32_t r, uint32_t g, uint32_t b) { return 0xff000000u | (r << 16) | (g << 8) | b; }
 const uint32_t kBg = rgb(16, 20, 26), kPanel = rgb(26, 33, 42), kLine = rgb(45, 57, 71), kAmber = rgb(232, 163, 61),
                kText = rgb(233, 239, 246), kDim = rgb(140, 154, 170), kDark = rgb(20, 24, 30), kSel = rgb(38, 51, 64);
@@ -355,6 +355,9 @@ void draw_stats()
     draw_text(px, (int)kStatsW, (int)kStatsH, 10, 32, 2, kDim, l1);
     draw_text(px, (int)kStatsW, (int)kStatsH, 10, 54, 2, kDim, l2);
     draw_text(px, (int)kStatsW, (int)kStatsH, 10, 76, 2, kDim, l3);
+    char l4[64];
+    snprintf(l4, sizeof l4, "CPU %u  GPU %u  EMC %u MHZ", g_stats.cpu_mhz, g_stats.gpu_mhz, g_stats.emc_mhz);
+    draw_text(px, (int)kStatsW, (int)kStatsH, 10, 98, 2, kDim, l4);
     ++g_version;
 }
 

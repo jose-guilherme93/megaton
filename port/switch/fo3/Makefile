@@ -49,7 +49,7 @@ OPT		?=	-O3
 WINDOW_MB	?=	2176
 HOST_MB	?=	992
 EXTRA	?=
-export TSO	?=	1
+export TSO	?=	0
 ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 CFLAGS	:=	$(OPT) -ffunction-sections -fdata-sections $(ARCH) -w \
 			-fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks \

@@ -30,6 +30,7 @@ struct MegatonStats
     uint32_t draws = 0, width = 1280, height = 720;
     uint64_t heap_free_mb = 0, heap_total_mb = 0, proc_free_mb = 0;
     const char* preset = "";
+    uint32_t cpu_mhz = 0, gpu_mhz = 0, emc_mhz = 0;
 };
 
 void megaton_bind(const MegatonHost& host);

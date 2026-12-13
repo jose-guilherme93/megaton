@@ -361,8 +361,12 @@ void load_settings()
                       "#   several percent of the CPU). 0 (default) is a plain heap.\nmem_guard=0\n"},
         {"stats", "# stats: 1 shows the stats panel in the top-left corner while playing (fps, frame time, GPU time,\n"
                   "#   draws, guest heap, free process memory); 0 hides it. Also in the in-game menu.\nstats=0\n"},
-        {"cpu_mhz", "# cpu_mhz: 0 asks the console for its highest CPU rate (1785 MHz on Switch 1). Set 1020 for the\n"
-                    "#   handheld default, or any rate the console offers; it is applied at start-up.\ncpu_mhz=0\n"},
+        {"cpu_mhz", "# cpu_mhz: the CPU rate, in MHz, applied at start-up. Default 1020 (the Switch 1 handheld rate);\n"
+                    "#   1785 is its boost rate, which leaves the SoC less room for the GPU and memory. 0 = the highest\n"
+                    "#   rate the console offers.\ncpu_mhz=1020\n"},
+        {"gpu_mhz", "# gpu_mhz: the GPU rate. 0 = the mode's own maximum (384 MHz handheld, 768 docked), which is what\n"
+                    "#   the port uses by default; pin a lower value to trade frames for battery.\ngpu_mhz=0\n"},
+        {"emc_mhz", "# emc_mhz: the memory (EMC) rate. 0 = the console's maximum (1600 MHz on Switch 1).\nemc_mhz=1600\n"},
     };
     std::string add;
     for (auto& d : kDefaults)
@@ -430,68 +434,93 @@ void load_settings()
 // sets the highest (1785 MHz). The session is kept open for the life of the process (closing it lets the clock fall
 // back). GPU and memory (EMC) clocks are deliberately left at their defaults: they share a power/thermal budget with
 // the CPU, and forcing them to maximum has made other Switch homebrew ports slower, not faster.
-ClkrstSession g_cpu_clk;
-bool g_cpu_clk_open = false;
-uint32_t g_cpu_target = 0;                           // the rate we set, re-applied after HOME/dock reset it
-void raise_cpu_clock()
+// The clocks. The Switch 1 in handheld mode runs its CPU at 1020 MHz, GPU at 384 and memory at 1600; asking for the
+// 1785 MHz boost leaves the SoC less room for the GPU and memory, which made the frame time worse in practice. The
+// defaults are the handheld maxima (megaton.ini: cpu_mhz / gpu_mhz / emc_mhz; 0 = the mode's own maximum).
+struct ClockUnit
 {
-    Result r = clkrstInitialize();
-    if (R_FAILED(r)) { char m[96]; snprintf(m, sizeof m, "[switch] clkrst init failed (%#x); CPU stays at default\n", r); fnv_host_log(m); return; }
-    r = clkrstOpenSession(&g_cpu_clk, PcvModuleId_CpuBus, 3);
-    if (R_FAILED(r)) { char m[96]; snprintf(m, sizeof m, "[switch] clkrst CPU session failed (%#x); CPU stays at default\n", r); clkrstExit(); return; }
-    g_cpu_clk_open = true;
-    uint32_t before = 0;
-    clkrstGetClockRate(&g_cpu_clk, &before);
-    // the rates the device will accept, highest last (fall back to a known Switch 1 CPU rate if the list is empty)
-    uint32_t rates[32]; s32 count = 0; PcvClockRatesListType type = PcvClockRatesListType_Invalid;
+    ClkrstSession s;
+    bool open = false;
     uint32_t target = 0;
-    if (R_SUCCEEDED(clkrstGetPossibleClockRates(&g_cpu_clk, rates, 32, &type, &count)) && count > 0)
-        for (s32 i = 0; i < count; ++i) if (rates[i] > target) target = rates[i];
-    if (!target) target = 1785000000u;              // Switch 1 CPU ceiling if enumeration is unavailable
-    // megaton.ini cpu_mhz=N pins a clock (0 = the highest the console offers). The console's own rates are the only
-    // ones accepted; 1020 is its handheld default, 1785 its maximum (not an overclock).
-    {
-        std::string ini = fnv_host_exe_path();
-        ini = ini.substr(0, ini.find_last_of('/')) + "/megaton.ini";
-        uint32_t want = 0;
-        if (FILE* f = fopen(ini.c_str(), "r"))
-        {
-            char line[160];
-            while (fgets(line, sizeof line, f))
-                if (sscanf(line, " cpu_mhz = %u", &want) == 1) break;
-            fclose(f);
-        }
-        if (want)
-        {
-            uint32_t best = 0;
-            for (s32 i = 0; i < count; ++i)
-                if (rates[i] / 1000000u <= want && rates[i] > best) best = rates[i];
-            if (best) target = best;
-        }
-    }
-    g_cpu_target = target;
-    r = clkrstSetClockRate(&g_cpu_clk, target);
-    uint32_t after = 0;
-    clkrstGetClockRate(&g_cpu_clk, &after);
-    char m[160];
-    snprintf(m, sizeof m, "[switch] CPU clock %u -> %u MHz (requested %u, %s%d rates offered)\n",
-             before / 1000000u, after / 1000000u, target / 1000000u, R_FAILED(r) ? "set failed, " : "", count);
-    fnv_host_log(m);
-}
-// The system drops the CPU clock back to default across a HOME-menu suspend or a dock/undock. Called when the game
-// regains focus, this puts it back. Cheap, and a no-op if the clock never moved.
-void reapply_cpu_clock()
+    const char* name;
+};
+ClockUnit g_clk[3] = {{ {}, false, 0, "CPU" }, { {}, false, 0, "GPU" }, { {}, false, 0, "EMC" }};
+
+uint32_t clock_cfg(const char* key, uint32_t dflt)
 {
-    if (!g_cpu_clk_open || !g_cpu_target) return;
-    uint32_t now = 0;
-    clkrstGetClockRate(&g_cpu_clk, &now);
-    if (now == g_cpu_target) return;
-    clkrstSetClockRate(&g_cpu_clk, g_cpu_target);
+    std::string ini = fnv_host_exe_path();
+    ini = ini.substr(0, ini.find_last_of('/')) + "/megaton.ini";
+    uint32_t v = dflt;
+    if (FILE* f = fopen(ini.c_str(), "r"))
+    {
+        char line[160];
+        const std::string pat = std::string(" ") + key + " = %u";
+        while (fgets(line, sizeof line, f))
+            if (sscanf(line, pat.c_str(), &v) == 1) break;
+        fclose(f);
+    }
+    return v;
+}
+
+// picks the highest rate the console offers that is <= cap (cap 0: no cap), sets it, and logs it
+uint32_t set_clock(ClockUnit& u, PcvModuleId mod, uint32_t cap)
+{
+    if (R_FAILED(clkrstOpenSession(&u.s, mod, 3))) { fnv_host_log("[switch] clock: no session for the unit\n"); return 0; }
+    u.open = true;
+    uint32_t before = 0;
+    clkrstGetClockRate(&u.s, &before);
+    uint32_t rates[32];
+    s32 count = 0;
+    PcvClockRatesListType type = PcvClockRatesListType_Invalid;
+    uint32_t target = 0;
+    if (R_SUCCEEDED(clkrstGetPossibleClockRates(&u.s, rates, 32, &type, &count)) && count > 0)
+        for (s32 i = 0; i < count; ++i)
+            if ((!cap || rates[i] <= cap * 1000000u) && rates[i] > target) target = rates[i];
+    if (!target) return 0;
+    u.target = target;
+    const Result r = clkrstSetClockRate(&u.s, target);
     uint32_t after = 0;
-    clkrstGetClockRate(&g_cpu_clk, &after);
-    char m[112];
-    snprintf(m, sizeof m, "[switch] CPU clock re-applied after resume: %u -> %u MHz\n", now / 1000000u, after / 1000000u);
+    clkrstGetClockRate(&u.s, &after);
+    char m[160];
+    snprintf(m, sizeof m, "[switch] %s clock %u -> %u MHz (%s)\n", u.name, before / 1000000u, after / 1000000u,
+             R_FAILED(r) ? "set failed" : "ok");
     fnv_host_log(m);
+    return after / 1000000u;
+}
+
+void raise_clocks()
+{
+    if (R_FAILED(clkrstInitialize()))
+    {
+        fnv_host_log("[switch] clkrst init failed; clocks stay at the system defaults\n");
+        return;
+    }
+    const bool docked = appletGetOperationMode() == AppletOperationMode_Console;
+    fnv_host_cpu_mhz = set_clock(g_clk[0], PcvModuleId_CpuBus, clock_cfg("cpu_mhz", 1020));
+    const uint32_t gpu_cap = clock_cfg("gpu_mhz", docked ? 768 : 384);
+    fnv_host_gpu_mhz = set_clock(g_clk[1], PcvModuleId_GPU, gpu_cap);
+    const uint32_t emc_cap = clock_cfg("emc_mhz", 1600);
+    fnv_host_emc_mhz = set_clock(g_clk[2], PcvModuleId_EMC, emc_cap);
+}
+
+// The system drops the clocks back to its defaults across a HOME-menu suspend or a dock/undock. Called when the game
+// regains focus, this puts them back. Cheap, and a no-op while nothing moved.
+void reapply_clocks()
+{
+    for (ClockUnit& u : g_clk)
+    {
+        if (!u.open || !u.target) continue;
+        uint32_t now = 0;
+        clkrstGetClockRate(&u.s, &now);
+        if (now == u.target) continue;
+        clkrstSetClockRate(&u.s, u.target);
+        uint32_t after = 0;
+        clkrstGetClockRate(&u.s, &after);
+        char m[112];
+        snprintf(m, sizeof m, "[switch] %s clock re-applied after resume: %u -> %u MHz\n", u.name, now / 1000000u,
+                 after / 1000000u);
+        fnv_host_log(m);
+    }
 }
 
 } // namespace
@@ -499,7 +528,7 @@ void reapply_cpu_clock()
 // Starts the renderer (and audio) before the game starts. false: no usable Vulkan (the host then runs headless).
 bool host_window_open()
 {
-    raise_cpu_clock();                              // run the main thread at the rate the hardware actually supports
+    raise_clocks();                                 // handheld maxima by default (see the clock section above)
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&g_pad);
     // closing from HOME (or the system shutting down) asks first instead of ending the process at once: the loop
@@ -545,7 +574,7 @@ bool host_window_request_exit(int code)
         const AppletFocusState f = appletGetFocusState();
         if (f == AppletFocusState_InFocus && focus != AppletFocusState_InFocus)
         {
-            reapply_cpu_clock();                     // HOME/dock reset the CPU clock while we were away; restore it
+            reapply_clocks();                        // HOME/dock reset the clocks while we were away; restore them
         }
         focus = f;
         poll_pad();

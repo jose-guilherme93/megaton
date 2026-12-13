@@ -1004,6 +1004,7 @@ void profiler_start(bool on) { start_profiler(on); }   // host_window_switch.cpp
 
 // ---- guest memory for the PAL ----------------------------------------------------------------------------------------
 void (*fnv_evict_hook)(uint32_t want) = nullptr;
+uint32_t fnv_host_cpu_mhz, fnv_host_gpu_mhz, fnv_host_emc_mhz;
 uint32_t fnv_galloc(uint32_t size, bool zero)
 {
     uint32_t p = gheap_alloc(size ? size : 1, zero);
