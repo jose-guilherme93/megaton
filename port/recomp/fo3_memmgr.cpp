@@ -65,6 +65,56 @@ bool guard_on()
     return v;
 }
 
+// ---- small-block slabs ----------------------------------------------------------------------------------------------
+// The game allocates millions of blocks of a few dozen bytes (6.5M live while a death/menu load runs), and a 32-byte
+// header plus first-fit fragmentation on each of them is what exhausted the guest heap. Blocks up to 1 KB now come from
+// 64 KB slabs carved into one size class, with a 16-byte header and a per-class free list: the header cost halves and a
+// freed block is immediately reusable, whatever the rest of the heap looks like.
+constexpr uint32_t kSlabMax = 1024, kSlabBytes = 64u << 10, kSmallHdr = 16;
+const uint32_t kSizes[] = {16, 32, 48, 64, 80, 96, 128, 160, 192, 256, 384, 512, 768, 1024};
+constexpr int kNumSizes = 14;
+std::atomic<uint32_t> g_free_list[kNumSizes];
+std::mutex g_slab_mx;
+
+int size_class(uint32_t n)
+{
+    for (int i = 0; i < kNumSizes; ++i)
+        if (n <= kSizes[i]) return i;
+    return -1;
+}
+uint32_t slab_pop(int c)
+{
+    uint32_t head = g_free_list[c].load(std::memory_order_relaxed);
+    while (head)
+    {
+        const uint32_t next = M32(head + 8);
+        if (g_free_list[c].compare_exchange_weak(head, next, std::memory_order_acq_rel)) return head;
+    }
+    return 0;
+}
+void slab_push(int c, uint32_t a)
+{
+    uint32_t head = g_free_list[c].load(std::memory_order_relaxed);
+    for (;;)
+    {
+        M32(a + 8) = head;
+        if (g_free_list[c].compare_exchange_weak(head, a, std::memory_order_acq_rel)) return;
+    }
+}
+uint32_t slab_get(int c)
+{
+    if (uint32_t a = slab_pop(c)) return a;
+    std::lock_guard<std::mutex> lk(g_slab_mx);
+    if (uint32_t a = slab_pop(c)) return a;          // another thread refilled it meanwhile
+    const uint32_t base = fnv_galloc(kSlabBytes, false);
+    if (!base) return 0;
+    const uint32_t bs = kSmallHdr + kSizes[c];
+    for (uint32_t i = kSlabBytes / bs; i-- > 0;) slab_push(c, base + i * bs);
+    return slab_pop(c);
+}
+// the class lives in the word just before the payload, so Deallocate/Size find it from the pointer they were given
+inline bool is_small(uint32_t p) { return p >= kSmallHdr && (M32(p - 4) >> 16) == 0x5a5au; }
+
 bool on()                                       // FNV_MEMMGR_OFF=1: the game's own allocator (A/B runs)
 {
     static const bool v = [] {
@@ -264,6 +314,26 @@ void f_0086b930(FnvCpu& s_)
     }
     const uint64_t n = g_n_alloc.fetch_add(1, std::memory_order_relaxed) + 1;
     if ((n & ((1u << 21) - 1)) == 0) log_stats("periodic");          // every ~2M allocations
+    if (size && size <= kSlabMax && !guard_on())
+    {
+        const int c = size_class(size);
+        uint32_t a = slab_get(c);
+        if (a)
+        {
+            M32(a) = size;
+            M32(a + 4) = kLive | ((uint32_t)(c + 1) << 8);
+            M32(a + 8) = 0;
+            M32(a + 12) = 0x5a5a0000u | (uint32_t)c;
+            g_live.fetch_add(1, std::memory_order_relaxed);
+            const int k = sc_of(size);
+            g_sc_cnt[k].fetch_add(1, std::memory_order_relaxed);
+            g_sc_bytes[k].fetch_add(size, std::memory_order_relaxed);
+            s.eax = a + kSmallHdr;
+            s.esp = esp + 8;                                     // ret 4
+            FNV_PROF_LEAVE();
+            return;
+        }
+    }
     uint32_t a = size <= 0xfffff000u - kHdr ? fnv_galloc(user_size(size) + kHdr, false) : 0;
     if (!a && size <= 0xfffff000u - kHdr)
     {
@@ -329,6 +399,28 @@ void f_0086ba60(FnvCpu& s_)
     FNV_ENTER(0x0086ba60u);
     FnvCpu& s = s_;
     const uint32_t esp = s.esp, p = M32(esp + 4);
+    if (p >= kMinPtr && is_small(p) && ((M32(p - kSmallHdr + 4) & 0xffu) == kLive ||
+                                        (M32(p - kSmallHdr + 4) & 0xffu) == kDead))
+    {
+        const uint32_t a = p - kSmallHdr, tw = M32(a + 4);
+        if ((tw & 0xffu) != kLive)
+        {
+            if (g_log_double.fetch_add(1) < 32) fnv_host_log("[memmgr] DOUBLE FREE of a small block\n");
+            s.esp = esp + 8;
+            FNV_PROF_LEAVE();
+            return;
+        }
+        const uint32_t size = M32(a);
+        M32(a + 4) = kDead | (tw & 0xffffff00u);
+        g_live.fetch_sub(1, std::memory_order_relaxed);
+        const int k = sc_of(size);
+        g_sc_cnt[k].fetch_sub(1, std::memory_order_relaxed);
+        g_sc_bytes[k].fetch_sub(size, std::memory_order_relaxed);
+        slab_push((int)(M32(a + 12) & 0xffu), a);
+        s.esp = esp + 8;
+        FNV_PROF_LEAVE();
+        return;
+    }
     const uint32_t a = p - kHdr, tag = p >= kMinPtr + kHdr ? M32(a + 4) : 0;
     if (tag != kLive && tag != kDead) { fo_0086ba60(s); FNV_PROF_LEAVE(); return; }   // not ours (or null)
     uint32_t f1 = 0, f2 = 0;
@@ -385,6 +477,17 @@ void f_0086b8c0(FnvCpu& s_)
     FNV_ENTER(0x0086b8c0u);
     FnvCpu& s = s_;
     const uint32_t esp = s.esp, p = M32(esp + 4);
+    if (p >= kMinPtr && is_small(p))
+    {
+        const uint32_t tw = M32(p - kSmallHdr + 4) & 0xffu;
+        if (tw == kLive || tw == kDead)
+        {
+            s.eax = M32(p - kSmallHdr);
+            s.esp = esp + 8;
+            FNV_PROF_LEAVE();
+            return;
+        }
+    }
     const uint32_t a = p - kHdr, tag = p >= kMinPtr + kHdr ? M32(a + 4) : 0;
     if (tag != kLive && tag != kDead) { fo_0086b8c0(s); FNV_PROF_LEAVE(); return; }
     if (tag == kDead && g_log_size.fetch_add(1) < 16)
