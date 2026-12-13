@@ -552,6 +552,18 @@ bool host_window_open()
     pal_d3d_enable_ring(64u << 20);
     fnv_host_log("[switch] draw ring ready\n");
     fnv_host_spawn(renderer_thread, nullptr);
+#ifdef FNV_PGO_GEN
+    // a training build writes its counters while the game runs, so a crash does not lose the whole session
+    fnv_host_spawn([](void*) {
+        for (;;)
+        {
+            svcSleepThread(30000000000ll);
+            host_profile_flush();
+            fnv_host_log("[pgo] counters written\n");
+        }
+    }, nullptr);
+    fnv_host_log("[pgo] training build: counters to /src/local/pgo every 30 s and at exit\n");
+#endif
     fnv_host_log("[switch] renderer thread started\n");
     open_audio();
     return true;

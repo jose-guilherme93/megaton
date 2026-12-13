@@ -61,7 +61,7 @@ CFLAGS	+=	$(INCLUDE) -D__SWITCH__ -I$(PORTSRC) -I$(VKD3D)/include
 # /src/local/pgo) and build PGO=use: the same sources compiled with the real branch and call counts.
 PGO	?=	off
 ifeq ($(PGO),gen)
-CFLAGS	+=	-fprofile-generate=/src/local/pgo -fprofile-update=atomic -DFNV_PGO_GEN
+CFLAGS	+=	-DFNV_PGO_GEN
 endif
 ifeq ($(PGO),use)
 CFLAGS	+=	-fprofile-use=/src/local/pgo -fprofile-correction -Wno-missing-profile
@@ -104,6 +104,11 @@ $(OUTPUT).elf	:	$(OFILES)
 -include $(DEPENDS)
 # x86 store order for the game's own code (fnv_recomp.h FNV_TSO_STORES): its spinlocks release with plain stores, and
 # without this the FNV port crashed after ~8 min on the Switch. `make TSO=0` builds without it.
+ifeq ($(PGO),gen)
+# only the game's shards are instrumented: the platform layer runs before/around the game and profiling it is not worth
+# the risk; the shards are where the frame time goes
+recomp_%.o: CXXFLAGS += -fprofile-generate=/src/local/pgo -fprofile-update=atomic
+endif
 ifeq ($(TSO),1)
 recomp_%.o: CXXFLAGS += -DFNV_TSO_STORES
 endif
