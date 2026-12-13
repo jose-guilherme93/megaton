@@ -173,18 +173,24 @@ void log_stats(const char* why)
              (unsigned long long)(g_pal_mem[PAL_MEM_VORBIS] >> 20));
     fnv_host_log(ln);
 #ifdef __SWITCH__
+    // mallinfo's arena is what newlib has sbrk'd so far, which grows to meet demand and is therefore always about equal
+    // to what is in use; the budget is the heap the process reserved at boot (FNV_HOST_HEAP_MB). That, not the arena, is
+    // how close the game is to a std::bad_alloc.
     const struct mallinfo mi = mallinfo();
-    const uint64_t used = (uint64_t)mi.uordblks >> 20, arena = (uint64_t)mi.arena >> 20;
-    snprintf(ln, sizeof ln, "[memmgr] host heap %llu MB used of %llu MB\n",
-             (unsigned long long)used, (unsigned long long)arena);
+    const uint64_t used = (uint64_t)mi.uordblks >> 20;
+#ifndef FNV_HOST_HEAP_MB
+#define FNV_HOST_HEAP_MB 992
+#endif
+    const uint64_t budget = (uint64_t)FNV_HOST_HEAP_MB;
+    snprintf(ln, sizeof ln, "[memmgr] host heap %llu MB used of %llu MB\n", (unsigned long long)used,
+             (unsigned long long)budget);
     fnv_host_log(ln);
-    // The host heap holds the game's thread stacks, Vulkan device memory and Mesa's state. Above 95% a new thread or a
-    // pipeline compile fails with std::bad_alloc, so say it before it happens.
-    if (arena && used * 100 / arena >= 95)
+    if (budget && used * 100 / budget >= 92)
     {
         snprintf(ln, sizeof ln,
-                 "[memmgr] WARNING: the host heap is nearly full (%llu%%); a new thread or a pipeline may fail\n",
-                 (unsigned long long)(used * 100 / arena));
+                 "[memmgr] WARNING: the host heap is nearly full (%llu%% of its budget); a new thread or a pipeline may "
+                 "fail\n",
+                 (unsigned long long)(used * 100 / budget));
         fnv_host_log(ln);
     }
 #endif
