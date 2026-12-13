@@ -112,9 +112,9 @@ std::vector<uint32_t> g_px((size_t)kW * kH, kBg);
 std::vector<uint32_t> g_stats_px((size_t)kStatsW * kStatsH, kBg);
 MegatonHost g_host{};
 
-enum Item { kResume, kFps, kStats, kLimit, kGraphics, kScreenshot, kTelemetry, kQuit, kCount };
-const char* const kLabels[kCount] = {"RESUME GAME", "FPS COUNTER", "STATS OVERLAY", "FRAME LIMIT", "GRAPHICS PRESET",
-                                     "TAKE SCREENSHOT", "SAVE TELEMETRY", "QUIT TO HOME MENU"};
+enum Item { kResume, kFps, kStats, kLimit, kAA, kGraphics, kScreenshot, kTelemetry, kQuit, kCount };
+const char* const kLabels[kCount] = {"RESUME GAME", "FPS COUNTER", "STATS OVERLAY",  "FRAME LIMIT", "ANTIALIASING",
+                                     "GRAPHICS PRESET", "TAKE SCREENSHOT", "SAVE TELEMETRY", "QUIT TO HOME MENU"};
 
 std::string setting(const char* key)
 {
@@ -139,6 +139,13 @@ std::string value_of(int item)
     {
         const std::string v = setting("fps_limit");
         return v.empty() || v == "0" ? "OFF" : v;
+    }
+    if (item == kAA)
+    {
+        const std::string v = setting("aa");
+        if (v == "off") return "OFF";
+        if (v == "fxaa+") return "FXAA + SHARP";
+        return "FXAA";
     }
     if (item == kGraphics)
     {
@@ -183,6 +190,13 @@ void cycle(int dir)
         g_dirty = true;
         status(on ? "stats overlay off" : "stats overlay on");
     }
+    else if (g_sel == kAA)
+    {
+        const std::string cur = setting("aa");
+        const char* next = cur == "off" ? "fxaa" : cur == "fxaa" ? "fxaa+" : "off";
+        set_setting("aa", next);
+        status(!strcmp(next, "off") ? "antialiasing off" : !strcmp(next, "fxaa") ? "FXAA on" : "FXAA + sharpening on");
+    }
     else if (g_sel == kGraphics && dir != 0)
     {
         const char* g = next_graphics();
@@ -200,6 +214,7 @@ void do_action()
         case kFps:
         case kStats:
         case kLimit:
+        case kAA:
         case kGraphics: cycle(1); break;
         case kScreenshot:
             if (g_host.screenshot) g_host.screenshot();

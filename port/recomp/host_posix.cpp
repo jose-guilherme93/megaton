@@ -931,6 +931,61 @@ static void hang_dump(int seconds)
     }
     fclose(f);
 }
+// Stall watch (Switch): a freeze shorter than the hang watchdog's 8 s leaves no trace at all. This samples the presented
+// frame counter every 25 ms and, when it has not moved for 250 ms, records where the game's main thread is; when the
+// frames come back it writes one line with the duration and that call. That is what tells a level load (a file read), a
+// pipeline compile (the thread is in Present, waiting for the renderer) and a guest-side stall (no platform call) apart.
+static double stall_ms()
+{
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_t0).count();
+}
+void stall_watch(void*)
+{
+    svcSetThreadPriority(CUR_THREAD_HANDLE, 0x20);
+    uint64_t last = rvk_present_count();
+    bool in = false;
+    double t0 = 0;
+    std::string where;
+    uint32_t ret = 0, esp = 0;
+    for (;;)
+    {
+        svcSleepThread(25000000ll);
+        const uint64_t now = rvk_present_count();
+        if (now != last)
+        {
+            if (in && stall_ms() - t0 >= 250.0)
+                logf("[stall] %.0f ms with no frame (frame %llu): main thread in %s, ret %08x esp %08x\n",
+                     stall_ms() - t0, (unsigned long long)now, where.c_str(), ret, esp);
+            last = now;
+            in = false;
+            continue;
+        }
+        if (!in)
+        {
+            in = true;
+            t0 = stall_ms();
+            where.clear();
+        }
+        if (g_main_ht)
+        {
+            const uint32_t e = g_main_ht->cpu.esp;
+            const uint32_t hb = fnv_host_base() + 16u * g_main_ht->cpu.host_index;
+            const char* name = g_main_ht->cpu.host_index ? fnv_host_name(hb) : "";
+            if (name && *name && *name != '?')
+            {
+                where = name;
+                ret = e >= g_main_ht->stack_lo && e < g_main_ht->stack_hi ? M32(e) : 0;
+                esp = e;
+            }
+            else if (where.empty())
+            {
+                where = "the game's own code (no platform call)";
+                ret = e >= g_main_ht->stack_lo && e < g_main_ht->stack_hi ? M32(e) : 0;
+                esp = e;
+            }
+        }
+    }
+}
 void hang_watch(void*)
 {
     svcSetThreadPriority(CUR_THREAD_HANDLE, 0x20);   // above the game's threads (libnx default 0x2c)
@@ -1435,6 +1490,7 @@ int main(int argc, char** argv)
     fnv_host_spawn(watch_boot, nullptr);
 #ifdef __SWITCH__
     fnv_host_spawn(hang_watch, nullptr);
+    fnv_host_spawn(stall_watch, nullptr);
 #endif
 #ifndef __SWITCH__
     if (getenv("FNV_PROFILE_FILE")) g_prof_path = getenv("FNV_PROFILE_FILE");

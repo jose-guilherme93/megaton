@@ -86,6 +86,9 @@ it with **B** or the same combo.
   settings, a memory/firmware report and the hang log
 - **Quit to home menu** — asks for a second press (unsaved progress is lost)
 
+Megaton antialiases the picture with FXAA (the game's Direct3D 9 settings have no AA of their own); the in-game menu
+switches it between off, FXAA and FXAA + sharpening.
+
 The first boot after installing a build **compiles the game's shaders and pipelines** (the stats panel says
 `COMPILING SHADER` / `FIRST RUN`). They are cached in `sdmc:/switch/megaton/mesa-cache/`, so later boots reuse them and
 the hitches go away. Deleting that folder forces a full recompile.

@@ -32,5 +32,7 @@ void rvk_show_fps(bool on);
 void rvk_screenshot(const char* path);
 // writes the pipeline cache blob to the card (the exit path calls it; safe to call at any time)
 void rvk_pipeline_cache_save();
+// antialiasing of the finished picture: 0 off, 1 FXAA, 2 FXAA + sharpening (there is no MSAA: the game has none)
+void rvk_set_aa(int mode);
 // caps the present rate (0 = no cap): a steady 30 is smoother than the 25-45 the game swings through
 void rvk_set_fps_limit(int fps);

@@ -16,6 +16,7 @@
 //     stream order (rendering ends around them). Every image stays in the GENERAL layout and a global barrier follows
 //     each rendering and each copy: simple and correct first; finer tracking is a later optimisation.
 #include "renderer_vk.h"
+#include "fxaa_spv.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -154,6 +155,7 @@ bool g_a4r4g4b4;
 VkSwapchainKHR g_swapchain;
 VkFormat g_swap_format;
 VkExtent2D g_swap_extent;
+std::vector<VkImageView> g_swap_views;            // one per swapchain image, for the passes that render into it
 std::vector<VkImage> g_swap_images;
 std::vector<VkSemaphore> g_swap_done;         // per swapchain image: rendering finished, presentable
 std::atomic<bool> g_swap_dirty{false};
@@ -1869,6 +1871,17 @@ void create_swapchain()
     g_swap_done.resize(n);
     VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     for (auto& s : g_swap_done) VKC(vkCreateSemaphore(g_dev, &sci, nullptr, &s));
+    for (VkImageView v : g_swap_views) vkDestroyImageView(g_dev, v, nullptr);
+    g_swap_views.assign(n, VK_NULL_HANDLE);
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = g_swap_images[i];
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = f.format;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        VKC(vkCreateImageView(g_dev, &vi, nullptr, &g_swap_views[i]));
+    }
     rlog("[vk] swapchain %ux%u, %u images, %s\n", ext.width, ext.height, n,
          si.presentMode == VK_PRESENT_MODE_FIFO_KHR ? "vsync" : "no vsync");
 }
@@ -2141,6 +2154,170 @@ std::mutex g_snap_mx;
 std::string g_snap_path;
 // Two overlay surfaces (the full-screen menu and the small stats panel): switching between them must not destroy an
 // image the GPU may still be reading, so each has its own image and an old one is retired through the deferred queue.
+// ---- anti-aliasing ---------------------------------------------------------------------------------------------
+// The game asks Direct3D 9 for no multisampling (its own settings have no AA), so every edge in the picture is hard.
+// MSAA would mean making every one of the game's render targets multisampled and resolving them, which is both a rewrite
+// of the attachment path and a large bandwidth cost on this GPU. FXAA is one fullscreen pass on the finished picture:
+// it finds the pixels whose neighbourhood covers a luminance range and averages along the edge, which removes the
+// stair-stepping on fences, wires, grass and Megaton's corrugated walls at ~9 texture fetches a pixel.
+std::atomic<int> g_aa_mode{1};                    // 0 off, 1 FXAA, 2 FXAA + a light unsharp mask
+VkDescriptorSetLayout g_aa_dsl = VK_NULL_HANDLE;
+VkPipelineLayout g_aa_pl = VK_NULL_HANDLE;
+VkPipeline g_aa_pipe = VK_NULL_HANDLE;
+VkFormat g_aa_fmt = VK_FORMAT_UNDEFINED;
+VkSampler g_aa_smp = VK_NULL_HANDLE;
+
+void aa_release()
+{
+    if (g_aa_pipe) { vkDestroyPipeline(g_dev, g_aa_pipe, nullptr); g_aa_pipe = VK_NULL_HANDLE; }
+    if (g_aa_pl) { vkDestroyPipelineLayout(g_dev, g_aa_pl, nullptr); g_aa_pl = VK_NULL_HANDLE; }
+    if (g_aa_dsl) { vkDestroyDescriptorSetLayout(g_dev, g_aa_dsl, nullptr); g_aa_dsl = VK_NULL_HANDLE; }
+    g_aa_fmt = VK_FORMAT_UNDEFINED;
+}
+
+bool aa_ready()
+{
+    if (g_aa_pipe && g_aa_fmt == g_swap_format) return true;
+    if (g_aa_pipe) aa_release();
+    if (!g_aa_smp)
+    {
+        VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+        si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        si.maxLod = 0.0f;
+        if (vkCreateSampler(g_dev, &si, nullptr, &g_aa_smp) != VK_SUCCESS) return false;
+    }
+    VkDescriptorSetLayoutBinding b{};
+    b.binding = 0;
+    b.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    b.descriptorCount = 1;
+    b.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dl.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    dl.bindingCount = 1;
+    dl.pBindings = &b;
+    if (vkCreateDescriptorSetLayout(g_dev, &dl, nullptr, &g_aa_dsl) != VK_SUCCESS) return false;
+    VkPushConstantRange pcr{};
+    pcr.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    pcr.size = 16;
+    VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pl.setLayoutCount = 1;
+    pl.pSetLayouts = &g_aa_dsl;
+    pl.pushConstantRangeCount = 1;
+    pl.pPushConstantRanges = &pcr;
+    if (vkCreatePipelineLayout(g_dev, &pl, nullptr, &g_aa_pl) != VK_SUCCESS) return false;
+    auto module = [](const uint32_t* code, uint32_t words) {
+        VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        ci.codeSize = (size_t)words * 4;
+        ci.pCode = code;
+        VkShaderModule m = VK_NULL_HANDLE;
+        return vkCreateShaderModule(g_dev, &ci, nullptr, &m) == VK_SUCCESS ? m : VK_NULL_HANDLE;
+    };
+    VkShaderModule vm = module(kFxaaVert, (uint32_t)(sizeof kFxaaVert / sizeof kFxaaVert[0]));
+    VkShaderModule fm = module(kFxaaFrag, (uint32_t)(sizeof kFxaaFrag / sizeof kFxaaFrag[0]));
+    if (!vm || !fm)
+    {
+        if (vm) vkDestroyShaderModule(g_dev, vm, nullptr);
+        if (fm) vkDestroyShaderModule(g_dev, fm, nullptr);
+        return false;
+    }
+    VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
+                                             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
+    st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = vm; st[0].pName = "main";
+    st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = fm; st[1].pName = "main";
+    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vp.viewportCount = 1;
+    vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rz{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rz.polygonMode = VK_POLYGON_MODE_FILL;
+    rz.cullMode = VK_CULL_MODE_NONE;
+    rz.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineColorBlendAttachmentState cba{};
+    cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 1;
+    cb.pAttachments = &cba;
+    const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT, VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT};
+    VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dy.dynamicStateCount = 2;
+    dy.pDynamicStates = dyn;
+    VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachmentFormats = &g_swap_format;
+    VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    pi.pNext = &ri;
+    pi.stageCount = 2;
+    pi.pStages = st;
+    pi.pVertexInputState = &vi;
+    pi.pInputAssemblyState = &ia;
+    pi.pViewportState = &vp;
+    pi.pRasterizationState = &rz;
+    pi.pMultisampleState = &ms;
+    pi.pColorBlendState = &cb;
+    pi.pDynamicState = &dy;
+    pi.layout = g_aa_pl;
+    const VkResult r = vkCreateGraphicsPipelines(g_dev, g_pcache, 1, &pi, nullptr, &g_aa_pipe);
+    vkDestroyShaderModule(g_dev, vm, nullptr);
+    vkDestroyShaderModule(g_dev, fm, nullptr);
+    if (r != VK_SUCCESS) { aa_release(); rlog("[vk] antialiasing: the pass could not be created\n"); return false; }
+    g_aa_fmt = g_swap_format;
+    rlog("[vk] antialiasing: FXAA pass ready (%s)\n", g_aa_mode.load() >= 2 ? "with sharpening" : "plain");
+    return true;
+}
+
+// Draws `t` into the swapchain through the filter, letterboxed to the rect the caller computed. Leaves the swapchain in
+// TRANSFER_DST_OPTIMAL, where the movie, menu and stats blits expect it.
+bool aa_draw(VkImage sw, uint32_t idx, Tex* t, VkImageLayout src_layout, int32_t ox, int32_t oy, int32_t ow, int32_t oh,
+             int mode)
+{
+    if (!aa_ready() || idx >= g_swap_views.size() || !g_swap_views[idx]) return false;
+    image_barrier(sw, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0,
+                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    ca.imageView = g_swap_views[idx];
+    ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;                   // the letterbox bars
+    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    ca.clearValue.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
+    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea = {{0, 0}, g_swap_extent};
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &ca;
+    vkCmdBeginRendering(g_cmd, &ri);
+    vkCmdBindPipeline(g_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_aa_pipe);
+    VkViewport v{};
+    v.x = (float)ox; v.y = (float)oy; v.width = (float)ow; v.height = (float)oh; v.minDepth = 0.0f; v.maxDepth = 1.0f;
+    vkCmdSetViewportWithCount(g_cmd, 1, &v);
+    VkRect2D sc{};
+    sc.offset = {ox, oy};
+    sc.extent = {(uint32_t)ow, (uint32_t)oh};
+    vkCmdSetScissorWithCount(g_cmd, 1, &sc);
+    VkDescriptorImageInfo ii{g_aa_smp, t->sample, src_layout};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w.dstBinding = 0;
+    w.descriptorCount = 1;
+    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w.pImageInfo = &ii;
+    p_vkCmdPushDescriptorSetKHR(g_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_aa_pl, 0, 1, &w);
+    struct PC { float rcp[2]; float sharpen; float pad; };
+    const PC pc{{1.0f / (float)(t->w ? t->w : 1), 1.0f / (float)(t->h ? t->h : 1)}, mode >= 2 ? 0.25f : 0.0f, 0.0f};
+    vkCmdPushConstants(g_cmd, g_aa_pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+    vkCmdDraw(g_cmd, 3, 1, 0, 0);
+    vkCmdEndRendering(g_cmd);
+    image_barrier(sw, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    return true;
+}
+
 struct Overlay { VkImage img = VK_NULL_HANDLE; GpuMem mem; uint32_t w = 0, h = 0; uint64_t ver = 0; };
 Overlay g_ov[2];
 std::atomic<int> g_fps_limit{0};
@@ -2216,11 +2393,6 @@ void menu_blit(VkImage sw)
     st.shaders_total = g_pipe_total;
     st.shaders_compiled = g_pipe_compiled;
     st.cache_kb = g_pcache_kb;
-    if (g_pcache && g_pipe_total.load() != g_pcache_pipes_seen && now - g_pcache_saved_at > 120.0)
-    {
-        g_pcache_pipes_seen = g_pipe_total.load();
-        pcache_save();
-    }
     st.compiling = perf_now() - g_last_compile.load() < 1.0;
     st.first_run = getenv("FNV_FIRST_RUN") != nullptr;
     st.cpu_mhz = fnv_host_cpu_mhz;
@@ -2302,13 +2474,23 @@ void screenshot_request(const char* path)
 void present()
 {
     // frame limiter (megaton.ini fps_limit): the game runs ahead otherwise, and a steady 30 is smoother than 25-45
+    // The frame limit: an absolute deadline that advances by exactly one frame each time, slept most of the way and
+    // spun for the last millisecond. Sleeping the remainder and restarting the clock from there (what this used to do)
+    // drifts by the sleep's own granularity, which shows up as a frame that occasionally takes 45 ms instead of 33.
     const int lim = g_fps_limit.load(std::memory_order_relaxed);
     if (lim > 0)
     {
-        static double last = 0;
-        const double t = perf_now(), frame = 1.0 / lim;
-        if (last && t - last < frame) usleep((useconds_t)((frame - (t - last)) * 1e6));
-        last = perf_now();
+        static double deadline = 0;
+        const double frame = 1.0 / lim;
+        const double t = perf_now();
+        if (deadline == 0) deadline = t;
+        deadline += frame;
+        if (t < deadline - 0.0015)
+            usleep((useconds_t)((deadline - t - 0.001) * 1e6));
+        if (deadline - t < 0.004)
+            while (perf_now() < deadline) { /* spin the last millisecond: the present then lands on the right vblank */ }
+        else if (t > deadline + frame)
+            deadline = t;                          // fell a whole frame behind (a load, a compile): resync
     }
     if (want_snap(g_present_count + 1)) snap(g_present_count + 1);
     {
@@ -2343,20 +2525,37 @@ void present()
             int32_t ow = (int32_t)g_swap_extent.width, oh = (int32_t)g_swap_extent.height, ox = 0, oy = 0;
             if (da > sa) { ow = (int32_t)(oh * sa); ox = ((int32_t)g_swap_extent.width - ow) / 2; }
             else { oh = (int32_t)(ow / sa); oy = ((int32_t)g_swap_extent.height - oh) / 2; }
-            VkClearColorValue black{};
-            VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            vkCmdClearColorImage(g_cmd, sw, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &r);
-            VkImageBlit b{};
-            b.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            b.srcOffsets[1] = {(int32_t)t->w, (int32_t)t->h, 1};
-            b.dstOffsets[0] = {ox, oy, 0};
-            b.dstOffsets[1] = {ox + ow, oy + oh, 1};
-            VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT};
-            vkCmdPipelineBarrier(g_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
-            tex_layout(t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-            vkCmdBlitImage(g_cmd, t->img, optimal_layouts() ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL,
-                           sw, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+            // the picture, through the antialiasing pass when it is on, otherwise a plain scaled blit
+            bool filtered = false;
+            const int aa = g_aa_mode.load(std::memory_order_relaxed);
+            if (aa > 0 && t->sample)
+            {
+                VkImageLayout sl = VK_IMAGE_LAYOUT_GENERAL;
+                if (optimal_layouts())
+                {
+                    tex_layout(t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                               VK_ACCESS_SHADER_READ_BIT);
+                    sl = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                }
+                filtered = aa_draw(sw, idx, t, sl, ox, oy, ow, oh, aa);
+            }
+            if (!filtered)
+            {
+                VkClearColorValue black{};
+                VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                vkCmdClearColorImage(g_cmd, sw, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &r);
+                VkImageBlit b{};
+                b.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                b.srcOffsets[1] = {(int32_t)t->w, (int32_t)t->h, 1};
+                b.dstOffsets[0] = {ox, oy, 0};
+                b.dstOffsets[1] = {ox + ow, oy + oh, 1};
+                VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT};
+                vkCmdPipelineBarrier(g_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+                tex_layout(t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+                vkCmdBlitImage(g_cmd, t->img, optimal_layouts() ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL,
+                               sw, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+            }
         }
         movie_blit(sw);
         menu_blit(sw);
@@ -2818,6 +3017,9 @@ void rvk_run()
 void rvk_show_fps(bool on) { hud_set(on); }
 void rvk_screenshot(const char* path) { screenshot_request(path); }
 void rvk_set_fps_limit(int fps) { g_fps_limit = fps; }
+
+// antialiasing: 0 off, 1 FXAA, 2 FXAA + sharpening
+void rvk_set_aa(int mode) { g_aa_mode = mode < 0 ? 0 : mode > 2 ? 2 : mode; }
 
 // a movie frame (B G R x, w * h * 4 bytes) to draw over the game's picture until the next one; null ends the movie
 void rvk_movie_frame(const uint8_t* bgrx, uint32_t w, uint32_t h)

@@ -199,6 +199,7 @@ void settings_set(const char* key, const char* value)
     }
     if (!strcmp(key, "show_fps")) rvk_show_fps(atoi(value) != 0);
     if (!strcmp(key, "fps_limit")) rvk_set_fps_limit(atoi(value));
+    if (!strcmp(key, "aa")) rvk_set_aa(!strcmp(value, "off") ? 0 : !strcmp(value, "fxaa+") ? 2 : 1);
 }
 
 std::string stamp()
@@ -308,9 +309,11 @@ void load_settings()
     std::string crash = "on";                        // crash logging: flush the log every frame so a crash keeps its tail
     bool mem_guard = false;                          // the allocator's use-after-free detector (debug only, costs CPU)
     int fps_limit = 0;                               // present rate cap (0 = off)
+    std::string aa = "fxaa";                         // antialiasing of the picture: off | fxaa | fxaa+
     g_settings = {{"show_fps", "0"},  {"profile", "0"},    {"graphics", "medium"},
                   {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "all"},
-                  {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}, {"fps_limit", "0"}};
+                  {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}, {"fps_limit", "0"},
+                  {"aa", "fxaa"}};
     bool stats = false;                              // the stats panel (frame time, GPU, heaps) over the game
     std::set<std::string> seen;                     // the options the file has
     if (FILE* f = fopen(path.c_str(), "r"))
@@ -333,6 +336,7 @@ void load_settings()
             if (!strcmp(key, "stats")) stats = v != 0;          // the stats panel
             if (!strcmp(key, "mem_guard")) mem_guard = v != 0;  // the allocator's detector
             if (!strcmp(key, "fps_limit")) fps_limit = v;
+            if (!strcmp(key, "aa")) aa = val;                  // off | fxaa | fxaa+ (FXAA with sharpening)
             seen.insert(key);
         }
         fclose(f);
@@ -372,6 +376,9 @@ void load_settings()
                     "#   rate the console offers.\ncpu_mhz=1020\n"},
         {"gpu_mhz", "# gpu_mhz: the GPU rate. 0 = the mode's own maximum (384 MHz handheld, 768 docked), which is what\n"
                     "#   the port uses by default; pin a lower value to trade frames for battery.\ngpu_mhz=0\n"},
+        {"aa", "# aa: antialiasing of the finished picture. The game's own Direct3D 9 settings have none, so its edges are\n"
+               "#   hard. fxaa (default) smooths them with one cheap pass; fxaa+ adds a light unsharp mask to give back the\n"
+               "#   detail the filter blurs; off leaves the picture untouched. Also in the in-game menu.\naa=fxaa\n"},
         {"emc_mhz", "# emc_mhz: the memory (EMC) rate. 0 = the console's maximum (1600 MHz on Switch 1).\nemc_mhz=1600\n"},
     };
     std::string add;
@@ -385,6 +392,8 @@ void load_settings()
             fclose(f);
         }
     rvk_show_fps(show_fps);
+    rvk_set_fps_limit(fps_limit);                    // the ini's value was only applied when the menu changed it
+    rvk_set_aa(!strcmp(aa.c_str(), "off") ? 0 : !strcmp(aa.c_str(), "fxaa+") ? 2 : 1);
     profiler_start(profile);
     // graphics and threads: answered as INI overrides when the game reads its settings (pal_kernel.cpp, FNV_INI)
     static const char* const kLow =

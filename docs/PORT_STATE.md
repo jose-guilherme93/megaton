@@ -107,8 +107,15 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
 
 ## 6. Menu, overlays, telemetry, logs
 
-- **In-game menu:** `L + R + D-pad up`. Items: Resume, FPS counter, Stats overlay, Frame limit (off/30/60), Graphics
-  preset, Screenshot, Save telemetry, Quit (double press). While open the game receives neutral pad input.
+- **In-game menu:** `L + R + D-pad up`. Items: Resume, FPS counter, Stats overlay, Frame limit (off/30/60),
+  Antialiasing (off/FXAA/FXAA+sharp), Graphics preset, Screenshot, Save telemetry, Quit (double press). While open the
+  game receives neutral pad input.
+- **Antialiasing:** the game asks D3D9 for no multisampling, so its edges are hard. The renderer runs **FXAA** as one
+  fullscreen pass on the finished picture (`port/recomp/shaders/fxaa.frag`, compiled to SPIR-V by
+  `port/recomp/shaders/gen_spv.py` into `fxaa_spv.h`), drawn straight into the swapchain before the menu and stats are
+  composited. MSAA was rejected: it means making every one of the game's render targets multisampled and resolving
+  them, a rewrite of the attachment path plus a large bandwidth cost. `fxaa+` adds a 4-neighbour unsharp mask to give
+  back the detail the filter blurs.
 - **Stats panel** (`stats=1`): fps, frame time, **worst frame of the last 2 s**, GPU ms, draws, guest/process memory,
   resolution + preset, the three clocks, and shader-cache state (`COMPILING SHADER`, `SHADERS n COMPILED / m PIPELINES`,
   `FIRST RUN` when the cache folder was empty at boot).
@@ -145,7 +152,8 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
 | `crash_log` | on | flush the log every frame so a crash keeps its tail |
 | `stats` | 0 | the stats panel |
 | `mem_guard` | 0 | the allocator's use-after-free detector |
-| `fps_limit` | 0 | 0/30/60 present-rate cap |
+| `fps_limit` | 0 | 0/30/60 present-rate cap (an absolute deadline, spun for the last millisecond) |
+| `aa` | fxaa | off / fxaa / fxaa+: antialiasing of the finished picture (the game has none) |
 | `cpu_mhz` `gpu_mhz` `emc_mhz` | 1020 / 0 / 1600 | clocks (0 = mode maximum) |
 
 Environment switches: `FNV_BSADBG=1` (per-read archive traces), `FNV_MEMMGR_OFF=1` (the game's own allocator),
@@ -243,6 +251,10 @@ Remaining levers, in order of expected value:
 | RenderingInfo.txt `w+b` fails with EIO | unknown; the file is diagnostic only | open issue |
 
 ## 12. Open issues
+
+- **A ~1 s freeze while walking** (seen once, right before a HOME press): the stall watch above is in place to name it;
+  no measurement yet. The pipeline cache blob is now written only at exit, because rewriting 2 MB on the renderer
+  thread every two minutes was itself a hitch.
 
 - **Stutter hunting:** the pipeline cache removes compile hitches for pipelines already seen; a first encounter with a
   material still compiles (measured: 18 creations over 50 ms in a warm-cache session, out of 1072 pipelines).
