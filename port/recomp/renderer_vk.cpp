@@ -2147,6 +2147,15 @@ void menu_blit(VkImage sw)
     MegatonStats st;
     st.fps = (double)g_menu_fps;
     st.frame_ms = g_menu_fps ? 1000.0 / (double)g_menu_fps : 0.0;
+    // the worst frame of the last two seconds: the stutters the average hides
+    {
+        static double prev_t = 0, win_start = 0, worst = 0;
+        if (prev_t) { const double dt = (now - prev_t) * 1000.0; if (dt > worst) worst = dt; }
+        prev_t = now;
+        if (!win_start) win_start = now;
+        if (now - win_start > 2.0) { st.worst_ms = worst; worst = 0; win_start = now; }
+        else st.worst_ms = worst;
+    }
     st.gpu_ms = g_perf.gpu_frames ? 1e3 * g_perf.gpu_busy / g_perf.gpu_frames : 0.0;
     st.draws = (uint32_t)(g_stats.draws - draws_mark);
     draws_mark = g_stats.draws;

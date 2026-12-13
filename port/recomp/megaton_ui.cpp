@@ -358,7 +358,7 @@ void draw_stats()
     std::fill(g_stats_px.begin(), g_stats_px.end(), kBg);
     fill_rect(px, (int)kStatsW, (int)kStatsH, 0, 0, kStatsW, 2, kAmber);
     char l0[64], l1[64], l2[64], l3[64];
-    snprintf(l0, sizeof l0, "FPS %.1f  FRAME %.1f MS", g_stats.fps, g_stats.frame_ms);
+    snprintf(l0, sizeof l0, "FPS %.1f  FRAME %.1f  WORST %.0f MS", g_stats.fps, g_stats.frame_ms, g_stats.worst_ms);
     snprintf(l1, sizeof l1, "GPU %.1f MS  DRAWS %u", g_stats.gpu_ms, g_stats.draws);
     snprintf(l2, sizeof l2, "HEAP %llu/%llu MB", (unsigned long long)g_stats.heap_free_mb,
              (unsigned long long)g_stats.heap_total_mb);

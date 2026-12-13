@@ -26,7 +26,7 @@ struct MegatonPad
 
 struct MegatonStats
 {
-    double fps = 0, frame_ms = 0, gpu_ms = 0;
+    double fps = 0, frame_ms = 0, gpu_ms = 0, worst_ms = 0;
     uint32_t draws = 0, width = 1280, height = 720;
     uint64_t heap_free_mb = 0, heap_total_mb = 0, proc_free_mb = 0;
     const char* preset = "";
