@@ -290,12 +290,12 @@ void load_settings()
     bool show_fps = false, profile = true, threads = true;
     std::string graphics = "medium";
     int frames_ahead = 2;
-    std::string barriers = "fine";                  // GPU pipeline barriers: fine (scoped) | all (safe, slower)
-    std::string layouts = "optimal";                // image layouts: optimal (compressed) | general (safe)
+    std::string barriers = "all";                   // GPU pipeline barriers: all (safe) | fine (scoped)
+    std::string layouts = "general";                // image layouts: general (safe) | optimal (compressed)
     std::string crash = "on";                        // crash logging: flush the log every frame so a crash keeps its tail
     g_settings = {{"show_fps", "0"},  {"profile", "1"},    {"graphics", "medium"},
-                  {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "fine"},
-                  {"layouts", "optimal"}, {"crash_log", "on"}};
+                  {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "all"},
+                  {"layouts", "general"}, {"crash_log", "on"}};
     std::set<std::string> seen;                     // the options the file has
     if (FILE* f = fopen(path.c_str(), "r"))
     {
@@ -333,11 +333,11 @@ void load_settings()
                     "own\n#   switches, off in its default settings), freeing the main thread; 0 if it proves unstable\n"
                     "threads=1\n"},
         {"barriers", "# barriers: GPU pipeline barriers between render passes. all = a full stop (safe, default); fine =\n"
-                     "#   scoped to the stages that actually conflict (less GPU stalling). fine is the default on Switch 1.\n"
-                     "barriers=fine\n"},
+                     "#   scoped to the stages that actually conflict (less GPU stalling). A performance toggle only.\n"
+                     "barriers=all\n"},
         {"layouts", "# layouts: GPU image layouts. general = one layout for everything (safe, default); optimal = per-use\n"
                     "#   layouts (color/depth attachment, shader-read) so the GPU can compress render targets and depth.\n"
-                    "#   A performance toggle; the image is identical either way. optimal is the default on Switch 1.\nlayouts=optimal\n"},
+                    "#   A performance toggle; the image is identical either way.\nlayouts=general\n"},
         {"crash_log", "# crash_log: on (default) flushes megaton.log to the card every frame, so if the game crashes the log\n"
                       "#   keeps the final moments (and any GPU-fault detail) instead of losing the last second. off keeps\n"
                       "#   the once-a-second flush (a few fewer card writes); turn off only once crashes are sorted.\ncrash_log=on\n"},

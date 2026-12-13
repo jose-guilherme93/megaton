@@ -705,6 +705,11 @@ void k_CreateThread(FnvCpu& s)
         Start st = *(Start*)p;
         delete (Start*)p;
         uint32_t h = st.h, fn = st.fn, arg = st.arg;
+        {
+            char b[128];
+            snprintf(b, sizeof b, "[pal] thread %08x started (fn %08x)\n", h, fn);
+            fnv_host_log(b);
+        }
         t_tid = st.tid;
         {
             std::unique_lock<std::mutex> lk(g_mx);
@@ -719,7 +724,18 @@ void k_CreateThread(FnvCpu& s)
             code = t_exit_code;                     // ExitThread
         std::lock_guard<std::mutex> lk(g_mx);
         if (Obj* o = get(h)) { o->exit_code = code; o->signaled = true; wake(o); }
+        {
+            char b[96];
+            snprintf(b, sizeof b, "[pal] thread %08x finished (%u)\n", h, code);
+            fnv_host_log(b);
+        }
     }, new Start{h, fn, arg, o->tid}, host_stack);
+    {
+        char b[160];
+        snprintf(b, sizeof b, "[pal] CreateThread %08x fn %08x guest stack %u (host %u KB)%s\n", h, fn, guest_stack,
+                 (unsigned)(host_stack >> 10), o->os_thread ? "" : " SPAWN FAILED");
+        fnv_host_log(b);
+    }
     if (ptid) M32(ptid) = o->tid;
     RET(h, 6);
 }
