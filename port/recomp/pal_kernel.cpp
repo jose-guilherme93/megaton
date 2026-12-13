@@ -692,8 +692,16 @@ void k_CreateThread(FnvCpu& s)
     o->suspend = (flags & 4) ? 1 : 0;              // CREATE_SUSPENDED
     o->tid = g_next_tid.fetch_add(4);
     uint32_t h = new_handle(o);
+    // The host stack has to hold one host frame per guest call, so it is a multiple of the guest stack the game asked
+    // for. Giving every thread 16 MB exhausted the 1 GB host heap (the game creates dozens of them) and ended in
+    // std::bad_alloc once a cell was populated.
+    uint32_t guest_stack = A(1);
+    if (!guest_stack) guest_stack = 1u << 20;      // Win32 default
+    size_t host_stack = (size_t)guest_stack * 4;
+    if (host_stack < (2u << 20)) host_stack = 2u << 20;
+    if (host_stack > (16u << 20)) host_stack = 16u << 20;
     struct Start { uint32_t h, fn, arg, tid; };
-    o->os_thread = fnv_host_spawn([](void* p) {
+    o->os_thread = fnv_host_spawn_stack([](void* p) {
         Start st = *(Start*)p;
         delete (Start*)p;
         uint32_t h = st.h, fn = st.fn, arg = st.arg;
@@ -711,7 +719,7 @@ void k_CreateThread(FnvCpu& s)
             code = t_exit_code;                     // ExitThread
         std::lock_guard<std::mutex> lk(g_mx);
         if (Obj* o = get(h)) { o->exit_code = code; o->signaled = true; wake(o); }
-    }, new Start{h, fn, arg, o->tid});
+    }, new Start{h, fn, arg, o->tid}, host_stack);
     if (ptid) M32(ptid) = o->tid;
     RET(h, 6);
 }
@@ -978,6 +986,14 @@ bool path_is_archive(const std::string& p)
     const char* e = p.c_str() + p.size() - 4;
     return e[0] == '.' && (e[1] | 0x20) == 'b' && (e[2] | 0x20) == 's' && (e[3] | 0x20) == 'a';
 }
+bool bsaio_on()
+{
+    static const bool v = [] {
+        const char* e = getenv("FNV_BSADBG");
+        return e && *e && *e != '0';
+    }();
+    return v;
+}
 void bsaio(const char* fmt, ...)
 {
     char ln[480];
@@ -995,7 +1011,7 @@ void k_ReadFile(FnvCpu& s)
     const int64_t at = bsa ? pal_fs_tell(o->f) : -1;
     const size_t want = A(2);
     size_t n = pal_fs_read(gbuf(A(1)), want, o->f);
-    if (bsa)
+    if (bsa && bsaio_on())
     {
         static std::atomic<int> tail{0}, shortfall{0};
         if (at >= 0x01000000 && tail++ < 400)
@@ -1032,6 +1048,7 @@ void k_SetFilePointer(FnvCpu& s)
     {
         static std::atomic<int> n{0};
         if ((pos >= 0x01000000 || pos < 0) && n++ < 200)
+            if (bsaio_on())
             bsaio("[bsaio] seek %s off %lld whence %d -> %lld\n", o->path.c_str(), (long long)off, whence,
                   (long long)pos);
     }

@@ -1200,6 +1200,10 @@ bool start_thread(pthread_t* th, void* (*fn)(void*), void* arg, size_t stack, co
 }
 uintptr_t fnv_host_spawn(void (*fn)(void*), void* arg)
 {
+    return fnv_host_spawn_stack(fn, arg, (size_t)FNV_HOST_STACK_MB << 20);
+}
+uintptr_t fnv_host_spawn_stack(void (*fn)(void*), void* arg, size_t stack)
+{
     struct P { void (*fn)(void*); void* arg; };
     pthread_t th;
     P* p = new P{fn, arg};
@@ -1209,7 +1213,7 @@ uintptr_t fnv_host_spawn(void (*fn)(void*), void* arg)
             delete (P*)p;
             q.fn(q.arg);
             return nullptr;
-        }, p, (size_t)FNV_HOST_STACK_MB << 20, "thread"))
+        }, p, stack, "thread"))
     {
         delete p;
         return 0;
@@ -1226,6 +1230,17 @@ bool fnv_host_close_foreign(uint32_t) { return false; }
 uint32_t fnv_host_image_base() { return g_image_lo; }
 const char* fnv_host_exe_path() { return g_exe_path.c_str(); }
 const char* fnv_host_log_path() { return g_log_path.c_str(); }
+uint64_t fnv_host_free_mb()
+{
+#ifdef __SWITCH__
+    u64 total = 0, used = 0;
+    svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+    return total > used ? (total - used) >> 20 : 0;
+#else
+    return 0;
+#endif
+}
 uint64_t fnv_host_rdtsc(void)
 {
     return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() * 3u;

@@ -699,8 +699,8 @@ void create_texture(uint32_t id, uint32_t kind, uint32_t fmt, uint32_t w, uint32
         static std::atomic<int> oom{0};
         const int n = oom.fetch_add(1);
         if (n < 8)
-            rlog("[vk] out of video memory for a %ux%u texture, format %u, %llu MB\n", t->w, t->h, fmt,
-                 (unsigned long long)(mr.size >> 20));
+            rlog("[vk] out of video memory for a %ux%u texture, format %u, %llu MB (process free %llu MB)\n", t->w,
+                 t->h, fmt, (unsigned long long)(mr.size >> 20), (unsigned long long)fnv_host_free_mb());
         else if (n == 8)
             rlog("[vk] out of video memory for textures (further failures not logged)\n");
         vkDestroyImage(g_dev, t->img, nullptr);

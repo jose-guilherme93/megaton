@@ -16,6 +16,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <sys/types.h>
 
 #include <atomic>
@@ -25,6 +26,16 @@ void fo_00bcb4a0(FnvCpu& s);   // archive has-file: (const char* name, const cha
 void fo_00bcd540(FnvCpu& s);   // stream GetSize: this->[0x154], else vtable+0x24; returns [0x154]
 
 namespace {
+// The per-read traces are only useful while debugging the archive path: FNV_BSADBG=1 brings them back. Without it the
+// log stays small (it is written to the SD card, and the game reads archives constantly).
+bool dbg()
+{
+    static const bool v = [] {
+        const char* e = getenv("FNV_BSADBG");
+        return e && *e && *e != '0';
+    }();
+    return v;
+}
 constexpr uint32_t kAbsurd = 64u << 20;    // the uncompressed size of a BSA entry; no DDS/NIF/sound file is this big
 std::atomic<int> g_open{0}, g_lookup{0}, g_size{0};
 
@@ -62,7 +73,7 @@ void f_00bc8120(FnvCpu& s_)
     const char* p = path ? (const char*)gptr(path) : "(null)";
     fo_00bc8120(s);                            // the lifted body: it leaves the stack and s.eax as the caller expects
     const uint32_t obj = s.eax, n = (uint32_t)++g_open;
-    if (n <= 256 || interesting(p))
+    if (dbg() && (n <= 256 || interesting(p)))
         log_line("[bsa] open mode %u buf %u %s -> %08x%s\n", mode, buf, p, obj, obj ? "" : " (none)");
 }
 
@@ -73,7 +84,7 @@ void f_00bcb4a0(FnvCpu& s_)
     const char* p = name ? (const char*)gptr(name) : "(null)";
     fo_00bcb4a0(s);
     const uint32_t found = s.eax & 0xffu, n = (uint32_t)++g_lookup;
-    if (n <= 256 || interesting(p))
+    if (dbg() && (n <= 256 || interesting(p)))
         log_line("[bsa] has-file %u %s\n", found, p);
 }
 
@@ -84,7 +95,7 @@ void f_00bcd540(FnvCpu& s_)
     fo_00bcd540(s);
     const uint32_t sz = s.eax, n = (uint32_t)++g_size;
     const bool absurd = (int32_t)sz < 0 || sz > kAbsurd;
-    if (n <= 128 || absurd)
+    if (absurd || (dbg() && n <= 128))
         log_line("[bsa] GetSize %08x vtable %08x open %02x @154 %08x @15c %08x @168 %08x -> %08x%s\n", obj,
                  obj ? M32(obj) : 0, obj ? M8(obj + 0x2c) : 0, obj ? M32(obj + 0x154) : 0,
                  obj ? M32(obj + 0x15c) : 0, obj ? M32(obj + 0x168) : 0, sz, absurd ? " (refused)" : "");
@@ -99,7 +110,7 @@ void f_00bc8640(FnvCpu& s_)
     uint32_t sz = obj ? M32(obj + 0x168) : 0;
     const uint32_t n = (uint32_t)++g_size;
     const bool absurd = (int32_t)sz < 0 || sz > kAbsurd;
-    if (n <= 128 || absurd)
+    if (absurd || (dbg() && n <= 128))
     {
         const uint32_t pos = obj ? M32(obj + 0x150) : 0, child = obj ? M32(obj + 0x158) : 0;
         const uint32_t cap = obj ? M32(obj + 0x10) : 0, end = obj ? M32(obj + 0x14) : 0;

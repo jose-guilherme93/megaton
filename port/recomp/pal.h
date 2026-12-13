@@ -2,6 +2,8 @@
 // (threads, mutexes, files), so the same code serves the native test host (FNV_PAL=1) and the Emscripten build.
 // Guest pointers are host pointers in both (native: the process; wasm32: linear memory).
 #pragma once
+#include <stddef.h>
+
 #include "fnv_recomp_host.h"
 
 // Heap use by the platform layer's own allocations, in bytes (problem reports sample them: an OOM names the pool
@@ -61,6 +63,9 @@ uint32_t fnv_host_thread_main(uint32_t fn, uint32_t arg);
 //   start an OS thread with a native stack big enough for recompiled code (std::thread cannot set one)
 //   (returns an OS thread token for fnv_host_set_priority, 0 if the platform has none)
 uintptr_t fnv_host_spawn(void (*fn)(void*), void* arg);
+//   the same with an explicit stack: a game thread only needs as much as its guest stack times the recompiled code's
+//   frame growth, and every one of the game's threads is a 16 MB hole in the host heap otherwise
+uintptr_t fnv_host_spawn_stack(void (*fn)(void*), void* arg, size_t stack);
 // microseconds the game's main thread spent in Sleep and in waits on handles since the last call (perf log)
 void pal_main_thread_idle(uint64_t out[2]);
 //   Win32 priority -15..15 for a thread from fnv_host_spawn (0 token = the calling thread); no-op where unsupported
@@ -73,6 +78,8 @@ uint32_t fnv_host_image_base();
 const char* fnv_host_exe_path();
 //   the log file this process writes (the menu's telemetry copies it)
 const char* fnv_host_log_path();
+//   memory left in the process's budget (Switch: svcGetInfo), for out-of-memory diagnostics
+uint64_t fnv_host_free_mb();
 
 // Guest-visible handle values: multiples of 4 from here (Win32 pseudo handles -1/-2 stay distinct)
 static const uint32_t kPalHandleBase = 0x00100000u;

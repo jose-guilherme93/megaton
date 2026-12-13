@@ -60,6 +60,7 @@ struct Movie
     std::deque<float> audio;
     int arate = 48000;
     double apos = 0;
+    uint32_t vframes = 0;
 };
 std::mutex g_mx;
 std::map<uint32_t, Movie*> g_movies;
@@ -141,7 +142,19 @@ void take_audio(Movie* m, AVFrame* fr)
 void take_video(Movie* m, AVFrame* fr)
 {
     if ((uint32_t)fr->width != m->w || (uint32_t)fr->height != m->h) return;
-    if (fr->format != AV_PIX_FMT_YUV420P && fr->format != AV_PIX_FMT_YUVA420P) return;
+    if (fr->format != AV_PIX_FMT_YUV420P && fr->format != AV_PIX_FMT_YUVA420P)
+    {
+        // the first frames of each movie say what the decoder actually produced (a format we do not convert is a black
+        // screen with working sound)
+        if (m->vframes < 3)
+        {
+            char msg[160];
+            snprintf(msg, sizeof msg, "[bink] frame %dx%d format %d (%s): not converted\n", fr->width, fr->height,
+                     (int)fr->format, av_get_pix_fmt_name((AVPixelFormat)fr->format));
+            fnv_host_log(msg);
+        }
+        return;
+    }
     for (uint32_t y = 0; y < m->h; ++y)
     {
         const uint8_t* Y = fr->data[0] + y * fr->linesize[0];
@@ -157,6 +170,14 @@ void take_video(Movie* m, AVFrame* fr)
             o[4 * x + 2] = clip(c + 409 * e + 128);
             o[4 * x + 3] = 255;
         }
+    }
+    if (m->vframes++ < 3)
+    {
+        uint32_t sum = 0;
+        for (uint32_t i = 0; i < m->w * m->h; i += 4096) sum += m->bgrx[(size_t)i * 4 + 2] + m->bgrx[(size_t)i * 4 + 1];
+        char msg[128];
+        snprintf(msg, sizeof msg, "[bink] frame %u %dx%d converted, sample sum %u\n", m->vframes, m->w, m->h, sum);
+        fnv_host_log(msg);
     }
 }
 

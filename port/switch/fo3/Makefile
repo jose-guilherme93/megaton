@@ -42,7 +42,7 @@ PORT	:=	fnv_recomp_rt.cpp fnv_intrinsics.cpp pal_kernel.cpp fo3_memmgr.cpp pal_f
 
 # No LTO for the first Switch 1 build: 64 shards plus the platform layer already make a large link, and the console's
 # CPU budget is tight enough that a working binary is worth more than the last few percent. Add -flto=8 to OPT later.
-OPT		?=	-O2
+OPT		?=	-O3
 EXTRA	?=
 export TSO	?=	1
 ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
