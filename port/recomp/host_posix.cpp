@@ -17,7 +17,7 @@
 // On the Switch 1 (__SWITCH__) the same file is the console host: at startup __libnx_initheap asks the kernel for the
 // window plus a fixed host heap and carves the window out (no mmap), faults come through libnx's exception handler, and
 // paths derive from where the NRO is (argv[0]): the game in that folder, documents in <folder>/docs, the log
-// <folder>/fo3.log. host_window_switch.cpp replaces host_window_sdl.cpp.
+// <folder>/megaton.log. host_window_switch.cpp replaces host_window_sdl.cpp.
 //
 // usage: fnv_posix --exe <Fallout3.exe> [--docs <folder>] [--log <file>]
 //   FNV_EXIT_AT=menu|world  exit 0 when start-up reaches that stage (automated runs); FNV_TIMEOUT=<s> exit 4 after that
@@ -121,6 +121,7 @@ static_assert(kHeapHi1 <= kFixedLo && kFixedLo < kFixedHi && kFixedHi == kHeapLo
               "guest heap / fixed-address split");
 
 FILE* g_log;
+std::string g_log_path;
 std::mutex g_log_mx;
 uint32_t g_image_lo, g_image_hi, g_entry;
 std::string g_exe_path, g_docs;
@@ -886,9 +887,9 @@ void profiler(void*)
 }
 #endif
 #ifdef __SWITCH__
-// Hang watchdog (Switch): a freeze leaves no trace in fo3.log, because the log only reaches the card once a second and
+// Hang watchdog (Switch): a freeze leaves no trace in megaton.log, because the log only reaches the card once a second and
 // a stuck game can starve that thread too. When no frame has been presented for 8 s (again at 16 and 24 s), this writes
-// every game thread's guest call stack and its last platform call to fo3_hang.log, through its own FILE and without
+// every game thread's guest call stack and its last platform call to megaton_hang.log, through its own FILE and without
 // taking any lock a stuck thread could hold. It runs above the game threads' priority, so a spinning thread can't
 // starve it. Return addresses come from a scan of each guest stack (as the profiler does), so some may be stale.
 std::string g_hang_path;
@@ -1224,6 +1225,7 @@ int64_t fnv_host_wait_foreign(uint32_t, uint32_t) { return (int64_t)0xFFFFFFFFu;
 bool fnv_host_close_foreign(uint32_t) { return false; }
 uint32_t fnv_host_image_base() { return g_image_lo; }
 const char* fnv_host_exe_path() { return g_exe_path.c_str(); }
+const char* fnv_host_log_path() { return g_log_path.c_str(); }
 uint64_t fnv_host_rdtsc(void)
 {
     return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() * 3u;
@@ -1304,23 +1306,28 @@ int main(int argc, char** argv)
     const char* exe = nullptr;
     const char* docs = nullptr;
 #ifdef __SWITCH__
-    // everything lives next to the NRO (hbmenu passes its path as argv[0]); sdmc:/switch/fo3 if that is missing.
+    // everything lives next to the NRO (hbmenu passes its path as argv[0]); sdmc:/switch/megaton if that is missing.
     // Installed as an NSP there is no such folder (the executable comes from its NCA), so fall back to the SD card
-    // folder the game files were copied to.
-    std::string here = argc > 0 && argv[0] && strchr(argv[0], '/') ? argv[0] : "sdmc:/switch/fo3/fo3.nro";
+    // folder the game files were copied to; sdmc:/switch/fo3 is the pre-Megaton name and still works.
+    std::string here = argc > 0 && argv[0] && strchr(argv[0], '/') ? argv[0] : "sdmc:/switch/megaton/megaton.nro";
     here = here.substr(0, here.find_last_of('/'));
-    struct stat st_here{};
-    if (stat((here + "/Fallout3.exe").c_str(), &st_here) != 0) here = "sdmc:/switch/fo3";
+    const auto has_game = [](const std::string& d) {
+        struct stat st {};
+        return stat((d + "/Fallout3.exe").c_str(), &st) == 0;
+    };
+    if (!has_game(here)) here = "sdmc:/switch/megaton";
+    if (!has_game(here) && has_game("sdmc:/switch/fo3")) here = "sdmc:/switch/fo3";
     static std::string s_exe = here + "/Fallout3.exe", s_docs = here + "/docs";
     exe = s_exe.c_str();
     docs = s_docs.c_str();
     mkdir(s_docs.c_str(), 0777);
-    g_log = fopen((here + "/fo3.log").c_str(), "w");
+    g_log_path = here + "/megaton.log";
+    g_log = fopen(g_log_path.c_str(), "w");
     if (g_log) setvbuf(g_log, nullptr, _IOFBF, 1 << 16);
     g_prof_path = here + "/fnv_prof.txt";
-    g_hang_path = here + "/fo3_hang.log";
+    g_hang_path = here + "/megaton_hang.log";
     remove(g_hang_path.c_str());                     // only this run's hangs
-    logf("[switch] Fallout 3 for Switch 1 (built %s %s); folder %s\n", __DATE__, __TIME__, here.c_str());
+    logf("[megaton] Fallout 3 for Switch 1 (built %s %s); folder %s\n", __DATE__, __TIME__, here.c_str());
     std::set_terminate([] {                          // an uncaught C++ exception: its message first
         const char* m = "unknown";
         try { if (auto e = std::current_exception()) std::rethrow_exception(e); }

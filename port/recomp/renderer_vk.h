@@ -28,3 +28,5 @@ void rvk_window_resized(uint32_t width, uint32_t height);
 void rvk_movie_frame(const uint8_t* bgrx, uint32_t w, uint32_t h);
 // the frames-per-second counter in the top-left corner (off by default)
 void rvk_show_fps(bool on);
+// writes the current back buffer to a PNG at `path` (the in-game menu's screenshot)
+void rvk_screenshot(const char* path);

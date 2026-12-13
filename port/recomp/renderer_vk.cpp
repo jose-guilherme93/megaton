@@ -41,6 +41,7 @@ extern "C" {
 
 #include "pal.h"
 #include "pal_d3d9.h"
+#include "megaton_ui.h"
 
 extern "C" void pal_frame_done_notify();
 extern "C" uint32_t pal_frames_ahead();
@@ -1920,11 +1921,9 @@ bool want_snap(uint64_t frame)
     return std::find(frames.begin(), frames.end(), frame) != frames.end();
 }
 bool movie_snap(const char* path);
-void snap(uint64_t frame)
+void snap_to(const char* path)
 {
-    char mpath[512];
-    snprintf(mpath, sizeof mpath, "%s/frame_%04llu.png", getenv("FNV_SNAP_DIR") ? getenv("FNV_SNAP_DIR") : ".", (unsigned long long)frame);
-    if (movie_snap(mpath)) return;                // a movie is showing: it is what is on screen
+    if (movie_snap(path)) return;                // a movie is showing: it is what is on screen
     auto bb = g_tex.find(1);
     if (bb == g_tex.end() || !bb->second->img) return;
     Tex* t = bb->second.get();
@@ -1944,10 +1943,14 @@ void snap(uint64_t frame)
     std::vector<uint8_t> copy;
     flush_wait();                               // resets the arena, but the bytes are still there until reused
     copy.assign(F().staging.map + off, F().staging.map + off + bytes);
-    char path[512];
-    snprintf(path, sizeof path, "%s/frame_%04llu.png", getenv("FNV_SNAP_DIR") ? getenv("FNV_SNAP_DIR") : ".", (unsigned long long)frame);
     write_png(path, copy.data(), t->w, t->h, pitch);
     rlog("[vk] wrote %s\n", path);
+}
+void snap(uint64_t frame)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/frame_%04llu.png", getenv("FNV_SNAP_DIR") ? getenv("FNV_SNAP_DIR") : ".", (unsigned long long)frame);
+    snap_to(path);
 }
 
 // ---- movies: frames from pal_bink.cpp drawn over the game's picture at present ----------------------------------------
@@ -2118,9 +2121,99 @@ void hud_blit(VkImage sw)
 }
 void hud_set(bool on) { g_hud_on = on; }
 
+// ---- the in-game menu (megaton_ui.cpp): an opaque 960x540 screen drawn over the game's picture ----------------------
+std::mutex g_snap_mx;
+std::string g_snap_path;
+VkImage g_menu_img = VK_NULL_HANDLE;
+GpuMem g_menu_mem;
+uint32_t g_menu_w = 0, g_menu_h = 0;
+uint64_t g_menu_ver = 0;
+double g_menu_t0 = perf_now();
+uint32_t g_menu_frames = 0, g_menu_fps = 0;
+
+void menu_blit(VkImage sw)
+{
+    ++g_menu_frames;
+    const double now = perf_now();
+    if (now - g_menu_t0 >= 1.0)
+    {
+        g_menu_fps = (uint32_t)(g_menu_frames / (now - g_menu_t0) + 0.5);
+        g_menu_frames = 0;
+        g_menu_t0 = now;
+    }
+    megaton_tick(g_menu_fps, g_swap_extent.width, g_swap_extent.height);
+    uint32_t w = 0, h = 0;
+    uint64_t ver = 0;
+    const uint8_t* px = megaton_frame(&w, &h, &ver);
+    if (!px) return;
+    if (!g_menu_img || g_menu_w != w || g_menu_h != h)
+    {
+        if (g_menu_img) vkDestroyImage(g_dev, g_menu_img, nullptr);
+        VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ii.imageType = VK_IMAGE_TYPE_2D;
+        ii.format = VK_FORMAT_B8G8R8A8_UNORM;
+        ii.extent = {w, h, 1};
+        ii.mipLevels = 1;
+        ii.arrayLayers = 1;
+        ii.samples = VK_SAMPLE_COUNT_1_BIT;
+        ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        if (vkCreateImage(g_dev, &ii, nullptr, &g_menu_img) != VK_SUCCESS) { g_menu_img = VK_NULL_HANDLE; return; }
+        VkMemoryRequirements mr;
+        vkGetImageMemoryRequirements(g_dev, g_menu_img, &mr);
+        if (!gpu_alloc(mr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, true, &g_menu_mem))
+        {
+            vkDestroyImage(g_dev, g_menu_img, nullptr);
+            g_menu_img = VK_NULL_HANDLE;
+            return;
+        }
+        VKC(vkBindImageMemory(g_dev, g_menu_img, g_menu_mem.mem, g_menu_mem.off));
+        to_general(g_menu_img, VK_IMAGE_ASPECT_COLOR_BIT);
+        g_menu_w = w;
+        g_menu_h = h;
+        g_menu_ver = 0;
+    }
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT,
+                       VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
+    if (ver != g_menu_ver)
+    {
+        const uint32_t bytes = w * h * 4;
+        const uint32_t off = arena_put(&Frame::staging, &Frame::stg_used, kStagingArena, px, bytes, 16);
+        if (off == UINT32_MAX) return;
+        VkBufferImageCopy c{};
+        c.bufferOffset = off;
+        c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        c.imageExtent = {w, h, 1};
+        vkCmdPipelineBarrier(g_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+        vkCmdCopyBufferToImage(g_cmd, F().staging.buf, g_menu_img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        g_menu_ver = ver;
+    }
+    VkImageBlit b{};
+    b.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    b.srcOffsets[1] = {(int32_t)w, (int32_t)h, 1};
+    b.dstOffsets[1] = {(int32_t)g_swap_extent.width, (int32_t)g_swap_extent.height, 1};
+    vkCmdPipelineBarrier(g_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    vkCmdBlitImage(g_cmd, g_menu_img, VK_IMAGE_LAYOUT_GENERAL, sw, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+}
+
+void screenshot_request(const char* path)
+{
+    std::lock_guard<std::mutex> lk(g_snap_mx);
+    g_snap_path = path ? path : "";
+}
+
 void present()
 {
     if (want_snap(g_present_count + 1)) snap(g_present_count + 1);
+    {
+        std::string p;
+        {
+            std::lock_guard<std::mutex> lk(g_snap_mx);
+            p.swap(g_snap_path);
+        }
+        if (!p.empty()) snap_to(p.c_str());     // the menu's screenshot
+    }
     end_rendering();
     barrier();
     if (g_swap_dirty.exchange(false)) create_swapchain();
@@ -2162,6 +2255,7 @@ void present()
         }
         movie_blit(sw);
         hud_blit(sw);
+        menu_blit(sw);
         image_barrier(sw, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0,
                       VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
     }
@@ -2575,6 +2669,7 @@ void rvk_run()
 }
 
 void rvk_show_fps(bool on) { hud_set(on); }
+void rvk_screenshot(const char* path) { screenshot_request(path); }
 
 // a movie frame (B G R x, w * h * 4 bytes) to draw over the game's picture until the next one; null ends the movie
 void rvk_movie_frame(const uint8_t* bgrx, uint32_t w, uint32_t h)

@@ -71,6 +71,8 @@ bool fnv_host_close_foreign(uint32_t h);
 //   the guest's own module (its image base), its path, the private documents folder
 uint32_t fnv_host_image_base();
 const char* fnv_host_exe_path();
+//   the log file this process writes (the menu's telemetry copies it)
+const char* fnv_host_log_path();
 
 // Guest-visible handle values: multiples of 4 from here (Win32 pseudo handles -1/-2 stay distinct)
 static const uint32_t kPalHandleBase = 0x00100000u;

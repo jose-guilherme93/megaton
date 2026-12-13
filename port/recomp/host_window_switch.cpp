@@ -5,16 +5,20 @@
 // Buttons go by label (Nintendo style): Switch A is XInput A (accept), B is B (back), X is X, Y is Y, so the game's
 // prompts name the button to press by its letter. + is Start, - is Back, ZL/ZR are the triggers.
 //
-// Options: fo3_settings.ini next to fo3.nro (written with the defaults on first start), read at start-up.
+// Options: megaton.ini next to the NRO (written with the defaults on first start), read at start-up.
+// The in-game menu (L + R + D-pad up) changes the options, saves the telemetry bundle and takes screenshots.
 #include <malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <switch.h>
 
 #include <atomic>
+#include <map>
 #include <set>
 #include <string>
 
@@ -24,10 +28,12 @@
 #include "pal_fs.h"
 #include "pal_sound.h"
 #include "renderer_vk.h"
+#include "megaton_ui.h"
 
 void host_flush_log();                              // host_posix.cpp
 void profiler_start(bool on);                       // host_posix.cpp
 void host_thread_place(int role);                   // host_posix.cpp
+bool host_window_request_exit(int code);            // this file, below
 
 namespace {
 PadState g_pad;
@@ -113,8 +119,20 @@ void open_audio()
 void poll_pad()
 {
     padUpdate(&g_pad);
-    if (!padIsConnected(&g_pad)) { pal_gamepad_set(false, 0, 0, 0, 0, 0, 0, 0); return; }
-    u64 k = padGetButtons(&g_pad);
+    const bool connected = padIsConnected(&g_pad);
+    const u64 k = connected ? padGetButtons(&g_pad) : 0;
+    // the in-game menu (L + R + D-pad up) sees the pad first; while it is open the game gets neutral input
+    MegatonPad mp{};
+    if (connected)
+        mp = MegatonPad{(k & HidNpadButton_Up) != 0,    (k & HidNpadButton_Down) != 0, (k & HidNpadButton_Left) != 0,
+                        (k & HidNpadButton_Right) != 0, (k & HidNpadButton_A) != 0,    (k & HidNpadButton_B) != 0,
+                        (k & HidNpadButton_Plus) != 0,  (k & HidNpadButton_L) != 0,    (k & HidNpadButton_R) != 0};
+    megaton_input(mp);
+    if (megaton_open() || !connected)
+    {
+        pal_gamepad_set(connected, 0, 0, 0, 0, 0, 0, 0);
+        return;
+    }
     uint16_t b = 0;
     if (k & HidNpadButton_Up) b |= 0x0001;
     if (k & HidNpadButton_Down) b |= 0x0002;
@@ -135,18 +153,143 @@ void poll_pad()
     pal_gamepad_set(true, b, (k & HidNpadButton_ZL) ? 255 : 0, (k & HidNpadButton_ZR) ? 255 : 0, c(l.x), c(l.y), c(r.x),
                     c(r.y));
 }
-// fo3_settings.ini beside fo3.nro: "key=value" lines, # comments. Missing: written with the defaults.
+// ---- the in-game menu's data: options in megaton.ini, the telemetry bundle, screenshots -------------------------------
+std::string g_game_dir;                             // the folder with Fallout3.exe (sdmc:/switch/megaton)
+std::string g_ini_path;
+std::map<std::string, std::string> g_settings;
+
+const char* settings_get(const char* key)
+{
+    const auto it = g_settings.find(key);
+    return it == g_settings.end() ? "" : it->second.c_str();
+}
+void settings_set(const char* key, const char* value)
+{
+    g_settings[key] = value;
+    std::string text;
+    if (FILE* f = fopen(g_ini_path.c_str(), "r"))
+    {
+        char b[4096];
+        size_t n;
+        while ((n = fread(b, 1, sizeof b, f)) > 0) text.append(b, n);
+        fclose(f);
+    }
+    // rewrite the option in place, so the comments and the order stay as the user (or the defaults) left them
+    const std::string kv = std::string(key) + "=" + value, key_prefix = std::string(key) + "=";
+    std::string out;
+    bool done = false;
+    size_t pos = 0;
+    while (true)
+    {
+        const size_t e = text.find('\n', pos);
+        const size_t end = e == std::string::npos ? text.size() : e;
+        std::string line = text.substr(pos, end - pos);
+        if (line.compare(0, key_prefix.size(), key_prefix) == 0) { line = kv; done = true; }
+        out += line;
+        out += '\n';
+        if (e == std::string::npos) break;
+        pos = e + 1;
+    }
+    if (!done) out += kv + "\n";
+    if (FILE* f = fopen(g_ini_path.c_str(), "w"))
+    {
+        fwrite(out.data(), 1, out.size(), f);
+        fclose(f);
+    }
+    if (!strcmp(key, "show_fps")) rvk_show_fps(atoi(value) != 0);
+}
+
+std::string stamp()
+{
+    time_t t = time(nullptr);
+    struct tm tmv {};
+    localtime_r(&t, &tmv);
+    char b[32];
+    snprintf(b, sizeof b, "%04d%02d%02d-%02d%02d%02d", tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour,
+             tmv.tm_min, tmv.tm_sec);
+    return b;
+}
+void copy_file(const std::string& from, const std::string& to)
+{
+    FILE* in = fopen(from.c_str(), "rb");
+    if (!in) return;
+    FILE* out = fopen(to.c_str(), "wb");
+    if (!out) { fclose(in); return; }
+    char b[65536];
+    size_t n;
+    while ((n = fread(b, 1, sizeof b, in)) > 0) fwrite(b, 1, n, out);
+    fclose(in);
+    fclose(out);
+}
+// "Save telemetry": one folder with the log so far, the settings and a report the user can send. Everything is written
+// on the SD card; nothing leaves the console by itself.
+void save_telemetry()
+{
+    host_flush_log();
+    const std::string base = g_game_dir + "/telemetry";
+    mkdir(base.c_str(), 0777);
+    const std::string dir = base + "/" + stamp();
+    mkdir(dir.c_str(), 0777);
+    copy_file(fnv_host_log_path(), dir + "/megaton.log");
+    copy_file(g_ini_path, dir + "/settings.ini");
+    copy_file(g_game_dir + "/megaton_hang.log", dir + "/hang.log");
+    FILE* f = fopen((dir + "/report.txt").c_str(), "w");
+    if (f)
+    {
+        u64 total = 0, used = 0;
+        svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+        svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+        SetSysFirmwareVersion fw{};
+        if (R_SUCCEEDED(setsysInitialize()))
+        {
+            setsysGetFirmwareVersion(&fw);
+            setsysExit();
+        }
+        fprintf(f, "Megaton telemetry report\nbuilt %s %s\n", __DATE__, __TIME__);
+        fprintf(f, "firmware %s (%.*s)\n", fw.display_version, (int)sizeof fw.display_title, fw.display_title);
+        fprintf(f, "applet type %d, handheld %d\n", (int)appletGetAppletType(), (int)appletGetOperationMode());
+        fprintf(f, "process memory %llu MB used of %llu MB\n", (unsigned long long)(used >> 20),
+                (unsigned long long)(total >> 20));
+        fprintf(f, "folder %s\n\nsettings:\n", g_game_dir.c_str());
+        for (const auto& kv : g_settings) fprintf(f, "  %s=%s\n", kv.first.c_str(), kv.second.c_str());
+        fclose(f);
+    }
+    megaton_status(("telemetry saved: " + dir).c_str());
+}
+
+int g_shot_no = 0;
+void take_screenshot()
+{
+    const std::string dir = g_game_dir + "/screenshots";
+    mkdir(dir.c_str(), 0777);
+    char path[512];
+    snprintf(path, sizeof path, "%s/shot_%04d.png", dir.c_str(), ++g_shot_no);
+    rvk_screenshot(path);                           // written by the renderer at the next present
+    megaton_status((std::string("screenshot: ") + path).c_str());
+}
+void quit_to_home()
+{
+    megaton_status("closing: finishing the file writes");
+    host_window_request_exit(0);
+}
+
+// megaton.ini beside the NRO: "key=value" lines, # comments. Missing: written with the defaults.
 void load_settings()
 {
     std::string dir = fnv_host_exe_path();
     dir = dir.substr(0, dir.find_last_of('/'));
-    const std::string path = dir + "/fo3_settings.ini";
+    g_game_dir = dir;
+    g_ini_path = dir + "/megaton.ini";
+    const std::string path = g_ini_path;
     bool show_fps = false, profile = true, threads = true;
     std::string graphics = "medium";
     int frames_ahead = 2;
     std::string barriers = "all";                   // GPU pipeline barriers: all (safe) | fine (scoped)
     std::string layouts = "general";                // image layouts: general (safe) | optimal (compressed)
     std::string crash = "on";                        // crash logging: flush the log every frame so a crash keeps its tail
+    g_settings = {{"show_fps", "0"},  {"profile", "1"},    {"graphics", "medium"},
+                  {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "all"},
+                  {"layouts", "general"}, {"crash_log", "on"}};
     std::set<std::string> seen;                     // the options the file has
     if (FILE* f = fopen(path.c_str(), "r"))
     {
@@ -156,6 +299,7 @@ void load_settings()
             char key[64], val[64];
             if (line[0] == '#' || sscanf(line, " %63[^= ] = %63s", key, val) != 2) continue;
             const int v = atoi(val);
+            g_settings[key] = val;
             if (!strcmp(key, "show_fps")) show_fps = v != 0;
             if (!strcmp(key, "profile")) profile = v != 0;
             if (!strcmp(key, "threads")) threads = v != 0;
@@ -171,7 +315,7 @@ void load_settings()
     // options missing from the file (a new option, or no file yet) are added with their defaults and notes
     static const struct { const char* key; const char* text; } kDefaults[] = {
         {"show_fps", "# show_fps: 1 shows the frames-per-second counter in the top-left corner, 0 hides it\nshow_fps=0\n"},
-        {"profile", "# profile: 1 writes where the game's time goes to fo3.log every 10 seconds (for performance work), "
+        {"profile", "# profile: 1 writes where the game's time goes to megaton.log every 10 seconds (for performance work), "
                     "0 stops it\nprofile=1\n"},
         {"graphics", "# graphics: low, medium, high or ultra. low and medium are the game's own Low and Medium presets, minus\n"
                      "#   their texture, HDR and filtering cuts (the console's GPU has room; its CPU does not). high: the\n"
@@ -188,7 +332,7 @@ void load_settings()
         {"layouts", "# layouts: GPU image layouts. general = one layout for everything (safe, default); optimal = per-use\n"
                     "#   layouts (color/depth attachment, shader-read) so the GPU can compress render targets and depth.\n"
                     "#   A performance toggle; the image is identical either way.\nlayouts=general\n"},
-        {"crash_log", "# crash_log: on (default) flushes fo3.log to the card every frame, so if the game crashes the log\n"
+        {"crash_log", "# crash_log: on (default) flushes megaton.log to the card every frame, so if the game crashes the log\n"
                       "#   keeps the final moments (and any GPU-fault detail) instead of losing the last second. off keeps\n"
                       "#   the once-a-second flush (a few fewer card writes); turn off only once crashes are sorted.\ncrash_log=on\n"},
     };
@@ -198,7 +342,7 @@ void load_settings()
     if (!add.empty())
         if (FILE* f = fopen(path.c_str(), "a"))
         {
-            if (seen.empty()) fputs("# Fallout 3 for Switch 1: options, read when the game starts\n", f);
+            if (seen.empty()) fputs("# Megaton: Fallout 3 for Switch 1, options, read when the game starts\n", f);
             fputs(add.c_str(), f);
             fclose(f);
         }
@@ -319,6 +463,9 @@ bool host_window_open()
     RvkWindow rw{exts, 2, make_surface, nullptr, w, h};
     if (!rvk_init(rw)) return false;
     load_settings();
+    static const MegatonHost menu_host{settings_get, settings_set, save_telemetry, take_screenshot, quit_to_home,
+                                       "MEGATON", "0.1  SWITCH 1"};
+    megaton_bind(menu_host);
     pal_d3d_enable_ring(64u << 20);
     fnv_host_log("[switch] draw ring ready\n");
     fnv_host_spawn(renderer_thread, nullptr);

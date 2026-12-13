@@ -5,7 +5,7 @@
 #
 # Build in the Switch 1 toolchain container:
 #   sh tools/switch/build.sh port/switch/fo3 make -j6
-# The game files are not inside the NRO: put fo3.nro next to Fallout3.exe and Data/ in sdmc:/switch/fo3/.
+# The game files are not inside the NRO: put the NRO next to Fallout3.exe and Data/ in sdmc:/switch/megaton/.
 #
 # The Switch 1 application has about 3.2 GB, so the guest window is 2 GB (FNV_GUEST_WINDOW_MB) and the native thread
 # stacks are smaller than the Switch 2 build's. The upper heap is clipped to the window in host_posix.cpp. A 2.5 GB
@@ -22,9 +22,9 @@ TOPDIR ?= $(CURDIR)
 APP_JSON := $(TOPDIR)/npdm.json
 include $(DEVKITPRO)/libnx/switch_rules
 
-APP_TITLE	:=	Fallout 3 (native port)
-APP_AUTHOR	:=	Buges85
-APP_VERSION	:=	1.11-switch1
+APP_TITLE	:=	Megaton (Fallout 3)
+APP_AUTHOR	:=	jose-guilherme93
+APP_VERSION	:=	0.1
 TARGET		:=	fo3
 BUILD		:=	build
 INCLUDES	:=
@@ -38,7 +38,7 @@ SOURCES	:=	$(RECOMP) $(PORTSRC)
 SHARDS	:=	$(notdir $(wildcard $(RECOMP)/recomp_[0-9][0-9].cpp))
 PORT	:=	fnv_recomp_rt.cpp fnv_intrinsics.cpp pal_kernel.cpp fo3_memmgr.cpp pal_fs_std.cpp pal_com.cpp pal_user.cpp \
 			pal_input.cpp pal_start.cpp pal_dsound.cpp pal_d3d9.cpp pal_d3dx.cpp pal_dshow.cpp pal_bink.cpp \
-			guest_heap.cpp host_posix.cpp host_window_switch.cpp renderer_vk.cpp fo3_bsadbg.cpp
+			guest_heap.cpp host_posix.cpp host_window_switch.cpp renderer_vk.cpp megaton_ui.cpp fo3_bsadbg.cpp
 
 # No LTO for the first Switch 1 build: 64 shards plus the platform layer already make a large link, and the console's
 # CPU budget is tight enough that a working binary is worth more than the last few percent. Add -flto=8 to OPT later.

@@ -1,133 +1,154 @@
-> **This repository is the Nintendo Switch 1 port.** It is based on [Bugel/fo3Ounce](https://github.com/Bugel/fo3Ounce),
-> the Switch 2 port, and the text below describes that base port and its build steps, which the Switch 1 build shares.
-> The Switch 1 target lives in [`port/switch/`](port/switch/) (details in [`port/switch/README.md`](port/switch/README.md)):
-> a 2 GB guest window, a 1280x720 window, Vulkan through Mesa NVK, and an installable NSP titled `0100000000ff3000`
-> that reads the game files from `sdmc:/switch/fo3/`.
+# Megaton — Fallout 3 for the Nintendo Switch 1
 
-# Fallout 3 for Switch 2
+Fallout 3 (PC 1.7.0.3) recompiled to native ARM64 and running on the **Nintendo Switch 1** as a homebrew application,
+with Direct3D 9 translated to Vulkan (Mesa NVK) and the game's files read from the SD card.
 
-Fallout 3 running natively on the Nintendo Switch 2 as homebrew.
+**This project ships no game files.** The repository holds the recompiler platform layer, the console host and the
+packaging scripts; the releases hold the installer (NSP). Your own copy of Fallout 3 is what makes it run — the setup
+script puts it in place, and after that everything is automatic.
 
-The original PC `Fallout3.exe` is statically recompiled to native ARM64 code: no emulator, no JIT. A platform layer
-stands in for Windows, Direct3D 9 (rendered through Vulkan) and DirectSound. It is the same recompiler and platform
-layer as [fnvOunce](https://github.com/Bugel/fnvOunce), the Fallout: New Vegas port.
+> Status: **alpha**. It boots, reaches the main menu, plays audio and takes input. Loading into the world is the current
+> milestone (see [Current state](#current-state)).
 
-**Status:** version 1.11.
+## Download and install
 
-You need your own PC copy of the game preferably from GOG. This project contains no game files.
+1. **Install the app:** take `fo3.nsp` from the [latest release](../../releases/latest) and install it with DBI, Goldleaf
+   or any NSP installer (Atmosphère with sigpatches). Title ID `0100000000ff3000`.
+2. **Put your game files on the SD card:** you need a Fallout 3 GOTY install (Steam or GOG) patched to **1.7.0.3** in place (the
+   Fallout Anniversary Patcher rewrites `Fallout3.exe`; if your patched file is somewhere else, pass `EXE=`). Then:
 
-## Setup
-
-### What you need
-
-- A Switch 2 that can run homebrew (hbmenu through kaiHEN).
-- An SD card with about 10 GB free (FAT32 or exFAT).
-- Your own PC copy of Fallout 3, version 1.7.0.3 (the GOG release works as installed; a
-  Steam copy must be downgraded first, see below).
-- `fo3.nro` from a release, or one you built (see below).
-
-### Install
-
-1. On the SD card, make the folder `switch/fo3/`.
-2. Copy these into it:
-   - `fo3.nro`
-   - `Fallout3.exe` from your game folder
-   - `Fallout_default.ini` from your game folder (the game does not start without it)
-   - the whole `Data` folder from your game folder
-3. You should end up with:
-
-   ```
-   sdmc:/switch/fo3/fo3.nro
-   sdmc:/switch/fo3/Fallout3.exe
-   sdmc:/switch/fo3/Fallout_default.ini
-   sdmc:/switch/fo3/Data/
+   ```sh
+   tools/switch/stage_sd.sh "/path/to/Fallout 3 goty" "mtp:/DBI MTP Responder/1: Cartão SD/switch/megaton"
    ```
 
-A card reader is much faster than FTP for the 9 GB of game data.
+   That copies the patched `Fallout3.exe`, the INI presets and the whole `Data/` folder to `sdmc:/switch/megaton/` and
+   verifies every file byte by byte (the card is known to truncate large writes silently). With the card mounted on the
+   PC, pass its path instead of the MTP location. The script also copies the NRO, so hbmenu can start it too.
 
-### Run
+   The folder then looks like this:
 
-Start hbmenu through kaiHEN (hold R while starting a game), then pick **Fallout 3 (native port)**. The screen stays
-dark for a few seconds while it loads. Close it from the HOME menu.
+   ```
+   sdmc:/switch/megaton/
+     Fallout3.exe              the patched 1.7.0.3 (sha256 03cf5ada…ad29107)
+     Fallout_default.ini  Low.ini  Medium.ini  High.ini  VeryHigh.ini
+     Data/                     Fallout3.esm, the .bsa archives, Shaders/, Video/, Music/
+     megaton.nro               optional, for hbmenu
+   ```
 
-### Settings
+3. **Start Megaton from the home menu.** The first start writes `megaton.ini` and `megaton.log` next to the game files.
+   A 10 GB SD card is enough (the game data is about 8.7 GB).
 
-`sdmc:/switch/fo3/fo3_settings.ini` is created on first start. Edit it and restart the game:
+The setup only has to be done once. New releases of the NSP do not touch the game files.
 
-| Option | Meaning |
+## Current state
+
+What works today, tested on hardware:
+
+| Area | State |
 | --- | --- |
-| `graphics=high` | `low`, `medium`, `high` (default) or `ultra` |
-| `show_fps=0` | `1` shows an fps counter in the corner |
-| `threads=1` | runs AI, particles and animation on extra cores (`0` turns it off) |
-| `profile=1` | writes performance info to `fo3.log` (`0` turns it off) |
+| Boot and startup | ✅ reaches the **main menu** in ~23 s (Vulkan/NVK, audio 48 kHz, 1280×720) |
+| Controller and menu navigation | ✅ buttons, sticks and triggers; the options menu responds |
+| Rendering | ✅ D3D9 → Vulkan: shaders translated with vkd3d-shader, textures, movies |
+| Game data | ✅ all six retail archives plus the DLC ones open and decode entries correctly |
+| In-game menu | ✅ L + R + D-pad up (settings, screenshot, telemetry, exit) |
+| New game / loading a save | ⏳ the crash seen here was traced to **truncated `.bsa` files on the SD card** and to a starved
+renderer heap; both are fixed, the run that confirms it is the next step |
+| Performance | ⏳ tuned for 60 Hz; frame-time work continues |
 
-Saves are in `sdmc:/switch/fo3/docs/My Games/Fallout3/`. To update, replace only `fo3.nro`; your saves and data stay.
+Known limitations:
 
-If something goes wrong, `sdmc:/switch/fo3/fo3.log` has the log of the last run. If the game freezes,
-`sdmc:/switch/fo3/fo3_hang.log` says where each game thread was stuck.
+- It needs the **exact** 1.7.0.3 patched executable (the recompiled code is bound to that binary); the setup script
+  verifies its SHA-256 and refuses anything else.
+- The renderer draws no AA and has no HDR path yet; `ultra` is the game's Very High preset without multisampling.
+- The Switch 1 gets ~3.2 GB for the process: a 2 GB guest window plus a fixed host heap; texture memory is the tightest
+  resource, so the default preset is `medium`.
+- Boot is CPU bound (the game's startup code is a lot of x86 straight-line code recompiled to AArch64).
+
+## Next steps
+
+1. Confirm a **new game** loads and the first cell renders (the retest of the data fix).
+2. Texture-memory tuning in the Vulkan renderer (avoid the "out of video memory for a <w>x<h> texture" path).
+3. Performance pass on the CPU-bound startup and on cell loading.
+4. Fix the remaining file I/O quirk (`RendererInfo.txt` is written with `w+b` and fails on the SD card).
+5. More telemetry: automatic bundle on crash, and an optional upload endpoint.
+6. HUD/overlay polish: save-slot shortcuts in the menu, on-screen performance graph.
+
+## The in-game menu (the launcher)
+
+Press **L + R + D-pad up** while the game runs. The game keeps running behind it; the menu takes the pad until you close
+it with **B** or the same combo.
+
+- **Resume game**
+- **FPS counter** — on/off, saved to `megaton.ini`
+- **Graphics preset** — low / medium / high / ultra (saved; applies on the next start)
+- **Take screenshot** — `sdmc:/switch/megaton/screenshots/shot_NNNN.png`
+- **Save telemetry** — one folder per press under `sdmc:/switch/megaton/telemetry/<date-time>/` with the log, the
+  settings, a memory/firmware report and the hang log
+- **Quit to home menu** — asks for a second press (unsaved progress is lost)
+
+Telemetry stays on your SD card; nothing is uploaded by Megaton. When something goes wrong, send the newest
+`telemetry/<date-time>/` folder (or just `megaton.log`) with a short description — that is what makes the fixes possible.
 
 ## Building from source
 
-Needs Linux with Python 3, git, podman, LLVM (for `llvm-objdump`) and mingw-w64 (for the Windows headers). On
-Debian or Ubuntu: `sudo apt install python3 git podman llvm mingw-w64`.
+The recompiled code is generated from the executable; you need the same 1.7.0.3 patched `Fallout3.exe` and the Switch 1
+toolchain image (`ghcr.io/danfromtico/switch-dev`).
 
-You also need your own `Fallout3.exe`, version 1.7.0.3: the GOG file works as installed; the Steam file (1.7.0.4)
-must be downgraded first (see f3_decomp's README). `python3 tools/exe_check.py /path/to/Fallout3.exe` must print
-`probes matched: 16/16`.
-
-The recompiler reads the game's function list from [f3_decomp](https://github.com/momusdigital/f3_decomp), cloned
-next to this folder:
-
-```bash
-git clone https://github.com/Bugel/fo3Ounce
-git clone https://github.com/momusdigital/f3_decomp      # must sit next to fo3Ounce (or set FNV_DECOMP=/path)
-cd fo3Ounce
-python3 tools/exe_check.py /path/to/Fallout3.exe                         # must say: probes matched: 16/16
-podman build -t fnv-ounce -f tools/switch2/Containerfile tools/switch2   # once: the Switch toolchain
-sh tools/switch2/build_vkd3d.sh                                           # once: the shader translator, for Switch
-python3 tools/recomp.py --exe /path/to/Fallout3.exe                       # recompile the game code (out/recomp)
-python3 tools/gen_import_table.py --exe /path/to/Fallout3.exe             # tables the platform layer includes
-python3 tools/gen_com_tables.py
-python3 tools/gen_d3d9_caps.py
-sh tools/switch2/build.sh port/switch2/fo3 make -j8                      # port/switch2/fo3/fo3.nro
-```
-
-The first build compiles everything and takes a while; the compiler needs 1–2 GB of RAM per job.
-`sh tools/switch2/build.sh port/switch2/fo3 make TSO=0 -j8` builds without the x86 store order (see fnvOunce's
-changelog; run `make clean` the same way first when switching, since make does not notice the change).
-
-## Fallout 3 for the Nintendo Switch 1
-
-A native port for the **Nintendo Switch 1** lives in [`port/switch/`](port/switch/): the same recompiled game and
-platform layer, but the console host is the Switch 1 one (guest window of 2 GB, `-D__SWITCH__`, Cortex-A57, 1280x720
-window, Vulkan via Mesa NVK on `VK_NN_vi_surface`, CPU clock 1785 MHz).
-
-```bash
-python3 tools/recomp.py --exe /path/to/Fallout3_1703.exe --shards 64
+```sh
+python3 tools/recomp.py --exe /path/to/Fallout3_1703.exe --shards 64   # out/recomp/recomp_NN.cpp
 python3 tools/gen_import_table.py --exe /path/to/Fallout3_1703.exe
 python3 tools/gen_com_tables.py
 python3 tools/gen_d3d9_caps.py
-sh tools/switch/build.sh port/switch/fo3 make -j6          # -> port/switch/fo3/fo3.nro
-sh tools/switch/build_vkd3d.sh                             # the vkd3d-shader translator
-sh tools/switch/build_hacbrewpack.sh                       # hacBrewPack -> local/tools/hacbrewpack
-sh tools/switch/make_nsp.sh                                # -> dist/fo3.nsp (title 0x0100000000ff3000)
-sh tools/switch/stage_sd.sh /mnt/sd/switch/fo3            # the game files on the SD card
+sh tools/switch/build_vkd3d.sh                    # the D3D9 shader translator
+sh tools/switch/build.sh port/switch/fo3 make -j6 # -> port/switch/fo3/fo3.nro
+sh tools/switch/build.sh port/switch/fo3 make fo3.nso
+sh tools/switch/build_hacbrewpack.sh              # once: hacBrewPack into local/tools/
+sh tools/switch/make_nsp.sh                       # -> dist/fo3.nsp
 ```
 
-The installable NSP (`dist/fo3.nsp`) holds the application only; the game files stay on the SD card at
-`sdmc:/switch/fo3/`: the patched `Fallout3.exe` (1.7.0.3, not part of this repository), `Fallout_default.ini` and the
-`Data/` folder of your own retail copy. See [`port/switch/README.md`](port/switch/README.md) for the details.
+The first build compiles 64 shards plus the platform layer and takes a while; keep `-j6` and 1–2 GB of RAM per job free.
+Details of the target are in `port/switch/fo3/Makefile`.
+
+## How it works
+
+- The x86 executable is lifted function by function (`tools/recomp.py`) and compiled to AArch64; there is no emulator and
+  no JIT.
+- `port/recomp/pal_*.cpp` stands in for Windows: the kernel, file system, DirectSound, DirectInput, COM; `pal_d3d9.cpp`
+  turns D3D9 calls into a command ring that `renderer_vk.cpp` replays on Vulkan with the game's own shaders.
+- `port/recomp/host_posix.cpp` (Switch form) owns the guest address space: a 2 GB window carved out of the libnx heap at
+  startup, with the exe at its original addresses.
+- `port/recomp/host_window_switch.cpp` is the console: display window (`VK_NN_vi_surface`), audout, controller, CPU clock,
+  `megaton.ini`, and the menu's actions.
+- `port/recomp/megaton_ui.cpp` draws the menu; the renderer blits it over the swapchain.
 
 ## Credits
 
-Built on [f3_decomp](https://github.com/momusdigital/f3_decomp), the community decompilation of the game, coordinated
-on [f3decomp.com](https://f3decomp.com); its contributors are listed in its CREDITS.md. The recompiler and platform
-layer come from [fnvOunce](https://github.com/Bugel/fnvOunce), which builds on
-[fnv_decomp](https://github.com/momusdigital/fnv_decomp).
+Megaton is built on [fo3Ounce](https://github.com/Bugel/fo3Ounce) (the Switch 2 port) and
+[fnvOunce](https://github.com/Bugel/fnvOunce), which build on
+[f3_decomp](https://github.com/momusdigital/f3_decomp), the community decompilation of Fallout 3, and
+[fnv_decomp](https://github.com/momusdigital/fnv_decomp). Vulkan translation uses
+[vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d); packaging uses
+[hacBrewPack](https://github.com/rlaphoenix/hacBrewPack).
 
-Fallout 3 belongs to its owners: Bethesda Game Studios developed it and Bethesda Softworks published it. This project
-is not affiliated with or endorsed by them.
+No game code or data is distributed here. Fallout 3 is a trademark of Bethesda Softworks; this project is not affiliated
+with or endorsed by Bethesda. You need your own legal copy of the game.
 
-## License
+License: see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-[GPL-3.0](LICENSE), for this project's own code only. It grants nothing in the game or its files.
+---
+
+## Português (instalação rápida)
+
+1. Instale `fo3.nsp` da [última release](../../releases/latest) com o DBI (precisa de Atmosphère + sigpatches).
+2. Copie **o seu** Fallout 3 GOTY 1.7.0.3 (patcheado com o Fallout Anniversary Patcher) para o cartão:
+
+   ```sh
+   tools/switch/stage_sd.sh "/caminho/Fallout 3 goty" "mtp:/DBI MTP Responder/1: Cartão SD/switch/megaton"
+   ```
+
+   O script valida o executável, copia o `Data/` inteiro e confere cada arquivo byte a byte.
+3. Abra **Megaton** no menu inicial do console. Dentro do jogo, **L + R + direcional para cima** abre o menu do launcher
+   (FPS, preset gráfico, screenshot, telemetria e sair).
+
+A pasta `sdmc:/switch/megaton/` é criada pelo script; o NSP não contém arquivos do jogo. Para reportar problemas, envie a
+pasta mais recente de `sdmc:/switch/megaton/telemetry/`.
