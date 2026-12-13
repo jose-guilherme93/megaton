@@ -311,10 +311,12 @@ void load_settings()
     int fps_limit = 0;                               // present rate cap (0 = off)
     std::string aa = "fxaa";                         // antialiasing of the picture: off | fxaa | fxaa+
     bool skip_intro = true;                          // start at the main menu instead of playing the intro movie
+    std::string snap_frames;                         // debugging: frames whose picture is written to screenshots/
     g_settings = {{"show_fps", "0"},  {"profile", "0"},    {"graphics", "medium"},
                   {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "all"},
                   {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}, {"fps_limit", "0"},
-                  {"aa", "fxaa"}, {"intro", "1"}};
+                  {"aa", "fxaa"}, {"intro", "1"},
+                  {"snap_frames", ""}};
     bool stats = false;                              // the stats panel (frame time, GPU, heaps) over the game
     std::set<std::string> seen;                     // the options the file has
     if (FILE* f = fopen(path.c_str(), "r"))
@@ -339,6 +341,7 @@ void load_settings()
             if (!strcmp(key, "fps_limit")) fps_limit = v;
             if (!strcmp(key, "aa")) aa = val;                  // off | fxaa | fxaa+ (FXAA with sharpening)
             if (!strcmp(key, "intro")) skip_intro = v != 0;     // 0 plays the intro movie, 1 goes straight to the menu
+            if (!strcmp(key, "snap_frames")) snap_frames = val; // e.g. 20,60,120,300: PNGs of those frames
             seen.insert(key);
         }
         fclose(f);
@@ -378,6 +381,8 @@ void load_settings()
                     "#   rate the console offers.\ncpu_mhz=1020\n"},
         {"gpu_mhz", "# gpu_mhz: the GPU rate. 0 = the mode's own maximum (384 MHz handheld, 768 docked), which is what\n"
                     "#   the port uses by default; pin a lower value to trade frames for battery.\ngpu_mhz=0\n"},
+        {"snap_frames", "# snap_frames: debugging. A comma list of frame numbers whose picture is written to\n"
+                        "#   screenshots/boot_<frame>.png, e.g. 20,60,120,300. Empty (default) writes none.\nsnap_frames=\n"},
         {"intro", "# intro: 1 starts at the main menu (the game's intro movie is skipped), 0 plays it. Also in the\n"
                   "#   in-game menu; it applies at the next start.\nintro=1\n"},
         {"aa", "# aa: antialiasing of the finished picture. The game's own Direct3D 9 settings have none, so its edges are\n"
@@ -396,7 +401,14 @@ void load_settings()
             fclose(f);
         }
     rvk_show_fps(show_fps);
-    rvk_set_fps_limit(fps_limit);                    // the ini's value was only applied when the menu changed it
+    rvk_set_fps_limit(fps_limit);
+    if (!snap_frames.empty())
+    {
+        setenv("FNV_SNAP", snap_frames.c_str(), 1);
+        const std::string sd = g_game_dir + "/screenshots";
+        mkdir(sd.c_str(), 0777);
+        setenv("FNV_SNAP_DIR", sd.c_str(), 1);
+    }                    // the ini's value was only applied when the menu changed it
     rvk_set_aa(!strcmp(aa.c_str(), "off") ? 0 : !strcmp(aa.c_str(), "fxaa+") ? 2 : 1);
     profiler_start(profile);
     // graphics and threads: answered as INI overrides when the game reads its settings (pal_kernel.cpp, FNV_INI)
