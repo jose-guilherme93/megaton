@@ -112,8 +112,25 @@ uint32_t slab_get(int c)
     for (uint32_t i = kSlabBytes / bs; i-- > 0;) slab_push(c, base + i * bs);
     return slab_pop(c);
 }
-// the class lives in the word just before the payload, so Deallocate/Size find it from the pointer they were given
-inline bool is_small(uint32_t p) { return p >= kSmallHdr && (M32(p - 4) >> 16) == 0x5a5au; }
+// A small block identifies itself with four consistent words: a full 32-bit magic before the payload, a matching tag,
+// a size within the slab limit and that size's class. A foreign block passing all four is not a realistic accident
+// (the earlier 16-bit magic plus tag == 1 was, with millions of frees: it corrupted the heap).
+constexpr uint32_t kSmallLive = 0x5a5a0001u, kSmallDead = 0x5a5a0002u;
+inline bool is_small(uint32_t p, uint32_t* size = nullptr, int* cls = nullptr)
+{
+    if (p < kMinPtr + kSmallHdr) return false;
+    const uint32_t m = M32(p - 4);
+    if ((m & 0xffff0000u) != 0x5a5a0000u) return false;
+    const uint32_t a = p - kSmallHdr, tw = M32(a + 4);
+    if (tw != kSmallLive && tw != kSmallDead) return false;
+    const uint32_t sz = M32(a);
+    if (!sz || sz > kSlabMax) return false;
+    const int c = size_class(sz);
+    if (c < 0 || (uint32_t)c != (m & 0xffu) || (m & 0xffu) >= kNumSizes) return false;
+    if (size) *size = sz;
+    if (cls) *cls = c;
+    return true;
+}
 
 bool on()                                       // FNV_MEMMGR_OFF=1: the game's own allocator (A/B runs)
 {
@@ -321,7 +338,7 @@ void f_0086b930(FnvCpu& s_)
         if (a)
         {
             M32(a) = size;
-            M32(a + 4) = kLive | ((uint32_t)(c + 1) << 8);
+            M32(a + 4) = kSmallLive;
             M32(a + 8) = 0;
             M32(a + 12) = 0x5a5a0000u | (uint32_t)c;
             g_live.fetch_add(1, std::memory_order_relaxed);
@@ -399,27 +416,29 @@ void f_0086ba60(FnvCpu& s_)
     FNV_ENTER(0x0086ba60u);
     FnvCpu& s = s_;
     const uint32_t esp = s.esp, p = M32(esp + 4);
-    if (p >= kMinPtr && is_small(p) && ((M32(p - kSmallHdr + 4) & 0xffu) == kLive ||
-                                        (M32(p - kSmallHdr + 4) & 0xffu) == kDead))
     {
-        const uint32_t a = p - kSmallHdr, tw = M32(a + 4);
-        if ((tw & 0xffu) != kLive)
+        uint32_t ssz = 0;
+        int scls = 0;
+        if (is_small(p, &ssz, &scls))
         {
-            if (g_log_double.fetch_add(1) < 32) fnv_host_log("[memmgr] DOUBLE FREE of a small block\n");
+            const uint32_t a = p - kSmallHdr;
+            if (M32(a + 4) != kSmallLive)
+            {
+                if (g_log_double.fetch_add(1) < 32) fnv_host_log("[memmgr] DOUBLE FREE of a small block\n");
+                s.esp = esp + 8;
+                FNV_PROF_LEAVE();
+                return;
+            }
+            M32(a + 4) = kSmallDead;
+            g_live.fetch_sub(1, std::memory_order_relaxed);
+            const int k = sc_of(ssz);
+            g_sc_cnt[k].fetch_sub(1, std::memory_order_relaxed);
+            g_sc_bytes[k].fetch_sub(ssz, std::memory_order_relaxed);
+            slab_push(scls, a);
             s.esp = esp + 8;
             FNV_PROF_LEAVE();
             return;
         }
-        const uint32_t size = M32(a);
-        M32(a + 4) = kDead | (tw & 0xffffff00u);
-        g_live.fetch_sub(1, std::memory_order_relaxed);
-        const int k = sc_of(size);
-        g_sc_cnt[k].fetch_sub(1, std::memory_order_relaxed);
-        g_sc_bytes[k].fetch_sub(size, std::memory_order_relaxed);
-        slab_push((int)(M32(a + 12) & 0xffu), a);
-        s.esp = esp + 8;
-        FNV_PROF_LEAVE();
-        return;
     }
     const uint32_t a = p - kHdr, tag = p >= kMinPtr + kHdr ? M32(a + 4) : 0;
     if (tag != kLive && tag != kDead) { fo_0086ba60(s); FNV_PROF_LEAVE(); return; }   // not ours (or null)
@@ -477,12 +496,11 @@ void f_0086b8c0(FnvCpu& s_)
     FNV_ENTER(0x0086b8c0u);
     FnvCpu& s = s_;
     const uint32_t esp = s.esp, p = M32(esp + 4);
-    if (p >= kMinPtr && is_small(p))
     {
-        const uint32_t tw = M32(p - kSmallHdr + 4) & 0xffu;
-        if (tw == kLive || tw == kDead)
+        uint32_t ssz = 0;
+        if (is_small(p, &ssz))
         {
-            s.eax = M32(p - kSmallHdr);
+            s.eax = ssz;
             s.esp = esp + 8;
             FNV_PROF_LEAVE();
             return;
