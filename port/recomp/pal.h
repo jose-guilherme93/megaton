@@ -80,6 +80,8 @@ const char* fnv_host_exe_path();
 const char* fnv_host_log_path();
 //   memory left in the process's budget (Switch: svcGetInfo), for out-of-memory diagnostics
 uint64_t fnv_host_free_mb();
+//   the guest heap the game allocates from: bytes free / total (for the stats overlay)
+void fnv_host_guest_heap(uint64_t* free_mb, uint64_t* total_mb);
 //   guest allocation is about to fail: the platform layer may drop caches it can rebuild (pal_d3d9 sets this to
 //   release the CPU copy of textures already uploaded to the GPU)
 extern void (*fnv_evict_hook)(uint32_t want);

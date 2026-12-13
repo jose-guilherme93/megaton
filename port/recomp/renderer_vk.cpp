@@ -2050,9 +2050,10 @@ const uint16_t* glyph(char c)
     if (c >= '0' && c <= '9') return digits[c - '0'];
     return c == 'F' ? F : c == 'P' ? P : c == 'S' ? S : sp;
 }
+bool g_overlay_panel = false;     // the stats panel owns the top-left corner this frame
 void hud_blit(VkImage sw)
 {
-    if (!g_hud_on) return;
+    if (!g_hud_on || g_overlay_panel) return;
     ++g_hud_frames;
     const double span = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_hud_t0).count();
     if (span >= 0.5)
@@ -2134,6 +2135,7 @@ uint32_t g_menu_frames = 0, g_menu_fps = 0;
 void menu_blit(VkImage sw)
 {
     ++g_menu_frames;
+    static uint64_t draws_mark = 0;
     const double now = perf_now();
     if (now - g_menu_t0 >= 1.0)
     {
@@ -2141,11 +2143,25 @@ void menu_blit(VkImage sw)
         g_menu_frames = 0;
         g_menu_t0 = now;
     }
-    megaton_tick(g_menu_fps, g_swap_extent.width, g_swap_extent.height);
+    MegatonStats st;
+    st.fps = (double)g_menu_fps;
+    st.frame_ms = g_menu_fps ? 1000.0 / (double)g_menu_fps : 0.0;
+    st.gpu_ms = g_perf.gpu_frames ? 1e3 * g_perf.gpu_busy / g_perf.gpu_frames : 0.0;
+    st.draws = (uint32_t)(g_stats.draws - draws_mark);
+    draws_mark = g_stats.draws;
+    st.width = g_swap_extent.width;
+    st.height = g_swap_extent.height;
+    fnv_host_guest_heap(&st.heap_free_mb, &st.heap_total_mb);
+    st.proc_free_mb = fnv_host_free_mb();
+    st.preset = getenv("FNV_GRAPHICS");
+    megaton_tick(st);
+    g_overlay_panel = false;
     uint32_t w = 0, h = 0;
     uint64_t ver = 0;
-    const uint8_t* px = megaton_frame(&w, &h, &ver);
+    bool full = true;
+    const uint8_t* px = megaton_frame(&w, &h, &ver, &full);
     if (!px) return;
+    g_overlay_panel = !full;
     if (!g_menu_img || g_menu_w != w || g_menu_h != h)
     {
         if (g_menu_img) vkDestroyImage(g_dev, g_menu_img, nullptr);
@@ -2192,7 +2208,9 @@ void menu_blit(VkImage sw)
     b.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     b.srcOffsets[1] = {(int32_t)w, (int32_t)h, 1};
-    b.dstOffsets[1] = {(int32_t)g_swap_extent.width, (int32_t)g_swap_extent.height, 1};
+    b.dstOffsets[0] = {8, 8, 0};
+    b.dstOffsets[1] = full ? VkOffset3D{(int32_t)g_swap_extent.width, (int32_t)g_swap_extent.height, 1}
+                           : VkOffset3D{8 + (int32_t)w, 8 + (int32_t)h, 1};
     vkCmdPipelineBarrier(g_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     vkCmdBlitImage(g_cmd, g_menu_img, VK_IMAGE_LAYOUT_GENERAL, sw, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
 }
@@ -2254,8 +2272,8 @@ void present()
                            sw, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
         }
         movie_blit(sw);
-        hud_blit(sw);
         menu_blit(sw);
+        hud_blit(sw);
         image_barrier(sw, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0,
                       VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
     }

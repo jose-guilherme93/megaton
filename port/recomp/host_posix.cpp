@@ -1236,6 +1236,12 @@ bool fnv_host_close_foreign(uint32_t) { return false; }
 uint32_t fnv_host_image_base() { return g_image_lo; }
 const char* fnv_host_exe_path() { return g_exe_path.c_str(); }
 const char* fnv_host_log_path() { return g_log_path.c_str(); }
+void fnv_host_guest_heap(uint64_t* free_mb, uint64_t* total_mb)
+{
+    const GheapStats g = gheap_stats();
+    if (free_mb) *free_mb = g.pages_free >> 20;
+    if (total_mb) *total_mb = (g.pages_free + g.pages_used) >> 20;
+}
 uint64_t fnv_host_free_mb()
 {
 #ifdef __SWITCH__
@@ -1300,11 +1306,11 @@ extern "C" void __libnx_initheap(void)
     }
     else
     {
-        // Ask for the window plus the host heap the port has always run with: the newlib allocator serves the game
-        // thread's 128 MB stack, the file buffers and Mesa's own state (NVK allocates a few hundred MB before the game
-        // even starts). Claiming less left the game thread without a stack and its worker threads unable to start
-        // (black screen, audio only). The kernel refuses what does not fit, hence the loop.
-        const size_t host = (size_t)1024 << 20;
+        // Window plus host heap. The guest heap inside the window is where the game's own MemoryManager lives, and
+        // 2048 MB gave it 1370 MB, which a full cell with the DLC masters exhausted (null allocation -> crash). 2240 MB
+        // gives it ~1560 MB; the host heap comes down to 896 MB, which still covers the 128 MB game stack, Mesa's own
+        // state (~800 MB in the wasteland) and the file buffers.
+        const size_t host = (size_t)896 << 20;
         for (size_t want = window + host; want >= ((size_t)256 << 20); want -= (size_t)256 << 20)
             if (R_SUCCEEDED(svcSetHeapSize(&addr, want))) { size = want; break; }
         if (!size) diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_HeapAllocFailed));

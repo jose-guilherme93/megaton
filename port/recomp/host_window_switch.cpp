@@ -301,7 +301,8 @@ void load_settings()
     std::string crash = "on";                        // crash logging: flush the log every frame so a crash keeps its tail
     g_settings = {{"show_fps", "0"},  {"profile", "1"},    {"graphics", "medium"},
                   {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "all"},
-                  {"layouts", "general"}, {"crash_log", "on"}};
+                  {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}};
+    bool stats = false;                              // the stats panel (frame time, GPU, heaps) over the game
     std::set<std::string> seen;                     // the options the file has
     if (FILE* f = fopen(path.c_str(), "r"))
     {
@@ -320,6 +321,7 @@ void load_settings()
             if (!strcmp(key, "barriers")) barriers = val;      // all | fine (scoped GPU barriers)
             if (!strcmp(key, "layouts")) layouts = val;        // general | optimal (image layouts)
             if (!strcmp(key, "crash_log")) crash = val;        // on | off (flush the log every frame)
+            if (!strcmp(key, "stats")) stats = v != 0;          // the stats panel
             seen.insert(key);
         }
         fclose(f);
@@ -347,6 +349,10 @@ void load_settings()
         {"crash_log", "# crash_log: on (default) flushes megaton.log to the card every frame, so if the game crashes the log\n"
                       "#   keeps the final moments (and any GPU-fault detail) instead of losing the last second. off keeps\n"
                       "#   the once-a-second flush (a few fewer card writes); turn off only once crashes are sorted.\ncrash_log=on\n"},
+        {"stats", "# stats: 1 shows the stats panel in the top-left corner while playing (fps, frame time, GPU time,\n"
+                  "#   draws, guest heap, free process memory); 0 hides it. Also in the in-game menu.\nstats=0\n"},
+        {"cpu_mhz", "# cpu_mhz: 0 asks the console for its highest CPU rate (1785 MHz on Switch 1). Set 1020 for the\n"
+                    "#   handheld default, or any rate the console offers; it is applied at start-up.\ncpu_mhz=0\n"},
     };
     std::string add;
     for (auto& d : kDefaults)
@@ -432,6 +438,27 @@ void raise_cpu_clock()
     if (R_SUCCEEDED(clkrstGetPossibleClockRates(&g_cpu_clk, rates, 32, &type, &count)) && count > 0)
         for (s32 i = 0; i < count; ++i) if (rates[i] > target) target = rates[i];
     if (!target) target = 1785000000u;              // Switch 1 CPU ceiling if enumeration is unavailable
+    // megaton.ini cpu_mhz=N pins a clock (0 = the highest the console offers). The console's own rates are the only
+    // ones accepted; 1020 is its handheld default, 1785 its maximum (not an overclock).
+    {
+        std::string ini = fnv_host_exe_path();
+        ini = ini.substr(0, ini.find_last_of('/')) + "/megaton.ini";
+        uint32_t want = 0;
+        if (FILE* f = fopen(ini.c_str(), "r"))
+        {
+            char line[160];
+            while (fgets(line, sizeof line, f))
+                if (sscanf(line, " cpu_mhz = %u", &want) == 1) break;
+            fclose(f);
+        }
+        if (want)
+        {
+            uint32_t best = 0;
+            for (s32 i = 0; i < count; ++i)
+                if (rates[i] / 1000000u <= want && rates[i] > best) best = rates[i];
+            if (best) target = best;
+        }
+    }
     g_cpu_target = target;
     r = clkrstSetClockRate(&g_cpu_clk, target);
     uint32_t after = 0;

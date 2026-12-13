@@ -24,12 +24,21 @@ struct MegatonPad
     bool up, down, left, right, a, b, plus, l, r;
 };
 
+struct MegatonStats
+{
+    double fps = 0, frame_ms = 0, gpu_ms = 0;
+    uint32_t draws = 0, width = 1280, height = 720;
+    uint64_t heap_free_mb = 0, heap_total_mb = 0, proc_free_mb = 0;
+    const char* preset = "";
+};
+
 void megaton_bind(const MegatonHost& host);
 // the pad once per poll (the host fills it from HidNpadButton_*)
 void megaton_input(const MegatonPad& pad);
 bool megaton_open();
 // a one-line message under the menu (an action's result, a warning)
 void megaton_status(const char* text);
-void megaton_tick(double fps, uint32_t width, uint32_t height);
-// BGRA8 pixels (little-endian 0xAARRGGBB words), null while the menu is closed; *version changes when the picture does
-const uint8_t* megaton_frame(uint32_t* w, uint32_t* h, uint64_t* version);
+void megaton_tick(const MegatonStats& stats);
+// BGRA8 pixels (little-endian 0xAARRGGBB words), null when nothing is drawn; *version changes when the picture does.
+// fullscreen: the menu covers the screen; the stats overlay is a small panel to blit 1:1 at the top-left.
+const uint8_t* megaton_frame(uint32_t* w, uint32_t* h, uint64_t* version, bool* fullscreen);
