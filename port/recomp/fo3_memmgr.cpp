@@ -49,6 +49,21 @@ std::deque<uint32_t> g_quar;                    // block (header) addresses, old
 uint64_t g_quar_bytes;
 std::atomic<int> g_log_write{0}, g_log_double{0}, g_log_size{0}, g_log_oom{0};
 std::atomic<uint64_t> g_n_alloc{0}, g_live{0}, g_n_fallback{0};
+// live blocks by size class: the guest heap is where the game's own allocator lives, and this says which sizes take it
+std::atomic<uint64_t> g_sc_cnt[8], g_sc_bytes[8];
+int sc_of(uint32_t n) { return n < 64 ? 0 : n < 256 ? 1 : n < 1024 ? 2 : n < 16384 ? 3 : n < 65536 ? 4 : n < 262144 ? 5 : n < 1048576 ? 6 : 7; }
+
+// The use-after-free detector (quarantine + allocation site scan) is a debugging aid and it costs real CPU: every
+// allocation scans 32 stack words for return addresses, every small free fills the block with the trap value and
+// pushes it through a mutex. FNV_MEM_GUARD=1 (megaton.ini mem_guard=1) turns it back on; off it is a plain malloc.
+bool guard_on()
+{
+    static const bool v = [] {
+        const char* e = getenv("FNV_MEM_GUARD");
+        return e && *e && *e != '0';
+    }();
+    return v;
+}
 
 bool on()                                       // FNV_MEMMGR_OFF=1: the game's own allocator (A/B runs)
 {
@@ -73,6 +88,17 @@ void log_stats(const char* why)
              (unsigned long long)(g.pages_used >> 20), (unsigned long long)(g.pages_free >> 20),
              (unsigned long long)(g.largest_free >> 20), (unsigned long long)g.blocks_used,
              (unsigned long long)g_live.load(), (unsigned long long)(q >> 20), (unsigned long long)g_n_fallback.load());
+    fnv_host_log(ln);
+    snprintf(ln, sizeof ln, "[memmgr] live by size: <64B %lluk/%lluM, <256B %lluk/%lluM, <1K %lluk/%lluM, <16K %lluk/%lluM, "
+             "<64K %lluk/%lluM, <256K %lluk/%lluM, <1M %lluk/%lluM, big %lluk/%lluM\n",
+             (unsigned long long)(g_sc_cnt[0] / 1000), (unsigned long long)(g_sc_bytes[0] >> 20),
+             (unsigned long long)(g_sc_cnt[1] / 1000), (unsigned long long)(g_sc_bytes[1] >> 20),
+             (unsigned long long)(g_sc_cnt[2] / 1000), (unsigned long long)(g_sc_bytes[2] >> 20),
+             (unsigned long long)(g_sc_cnt[3] / 1000), (unsigned long long)(g_sc_bytes[3] >> 20),
+             (unsigned long long)(g_sc_cnt[4] / 1000), (unsigned long long)(g_sc_bytes[4] >> 20),
+             (unsigned long long)(g_sc_cnt[5] / 1000), (unsigned long long)(g_sc_bytes[5] >> 20),
+             (unsigned long long)(g_sc_cnt[6] / 1000), (unsigned long long)(g_sc_bytes[6] >> 20),
+             (unsigned long long)(g_sc_cnt[7] / 1000), (unsigned long long)(g_sc_bytes[7] >> 20));
     fnv_host_log(ln);
     snprintf(ln, sizeof ln, "[memmgr] pal: heap %llu MB, textures %llu MB, buffers %llu MB, sound %llu MB, vorbis %llu MB\n",
              (unsigned long long)(g_pal_mem[PAL_MEM_HEAP] >> 20), (unsigned long long)(g_pal_mem[PAL_MEM_TEX] >> 20),
@@ -233,7 +259,7 @@ void f_0086b930(FnvCpu& s_)
     uint32_t p = 0, d1 = 0, d2 = 0;
     if (size >= (32u << 20))
     {
-        callers(esp, d1, d2);
+        if (guard_on()) callers(esp, d1, d2);
         log_big_alloc(s, size);
     }
     const uint64_t n = g_n_alloc.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -281,12 +307,15 @@ void f_0086b930(FnvCpu& s_)
     }
     if (a)
     {
-        uint32_t c1, c2;
-        callers(esp, c1, c2);
+        uint32_t c1 = 0, c2 = 0;
+        if (guard_on()) callers(esp, c1, c2);
         M32(a) = size; M32(a + 4) = kLive; M32(a + 8) = c1; M32(a + 12) = c2;
         M32(a + 16) = 0; M32(a + 20) = 0; M32(a + 24) = 0; M32(a + 28) = 0;
         p = a + kHdr;
         g_live.fetch_add(1, std::memory_order_relaxed);
+        const int k = sc_of(size);
+        g_sc_cnt[k].fetch_add(1, std::memory_order_relaxed);
+        g_sc_bytes[k].fetch_add(size, std::memory_order_relaxed);
     }
     s.eax = p;
     s.esp = esp + 8;                             // ret 4
@@ -302,8 +331,8 @@ void f_0086ba60(FnvCpu& s_)
     const uint32_t esp = s.esp, p = M32(esp + 4);
     const uint32_t a = p - kHdr, tag = p >= kMinPtr + kHdr ? M32(a + 4) : 0;
     if (tag != kLive && tag != kDead) { fo_0086ba60(s); FNV_PROF_LEAVE(); return; }   // not ours (or null)
-    uint32_t f1, f2;
-    callers(esp, f1, f2);
+    uint32_t f1 = 0, f2 = 0;
+    if (guard_on()) callers(esp, f1, f2);
     if (tag == kDead)
     {
         if (g_log_double.fetch_add(1) < 32)
@@ -321,7 +350,17 @@ void f_0086ba60(FnvCpu& s_)
     const uint32_t size = M32(a), user = user_size(size);
     M32(a + 4) = kDead; M32(a + 16) = f1; M32(a + 20) = f2;
     g_live.fetch_sub(1, std::memory_order_relaxed);
-    if (user <= kQuarMaxBlock)
+    {
+        const int k = sc_of(size);
+        g_sc_cnt[k].fetch_sub(1, std::memory_order_relaxed);
+        g_sc_bytes[k].fetch_sub(size, std::memory_order_relaxed);
+    }
+    if (user <= kQuarMaxBlock && !guard_on())
+    {
+        M32(a + 4) = 0;                          // no detector: the block goes straight back to the heap
+        fnv_gfree(a);
+    }
+    else if (user <= kQuarMaxBlock)
     {
         const uint32_t t = trap();
         for (uint32_t i = 0; i + 4 <= user; i += 4) M32(p + i) = t;

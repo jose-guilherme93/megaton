@@ -224,7 +224,7 @@ void copy_file(const std::string& from, const std::string& to)
 // "Save telemetry": one folder with the log so far, the settings and a report the user can send. Everything is written
 // on the SD card; nothing leaves the console by itself. It runs on a thread of its own: on the main thread the copy
 // stopped the game (the card is slow and the log can be several MB while a cell streams).
-void write_telemetry_bundle()
+void write_telemetry_bundle(bool copy_log)
 {
     // No host_flush_log() here: the game flushes the log itself (crash_log=on does it every frame), and taking the log
     // mutex from this thread while the game writes is one way to stall it. The copy below is the slow part; each step
@@ -235,8 +235,11 @@ void write_telemetry_bundle()
     const std::string dir = base + "/" + stamp();
     mkdir(dir.c_str(), 0777);
     fnv_host_log("[telemetry] folders ready\n");
-    copy_file(fnv_host_log_path(), dir + "/megaton.log");
-    fnv_host_log("[telemetry] log copied\n");
+    if (copy_log)
+    {
+        copy_file(fnv_host_log_path(), dir + "/megaton.log");
+        fnv_host_log("[telemetry] log copied\n");
+    }
     copy_file(g_ini_path, dir + "/settings.ini");
     copy_file(g_game_dir + "/megaton_hang.log", dir + "/hang.log");
     FILE* f = fopen((dir + "/report.txt").c_str(), "w");
@@ -263,10 +266,12 @@ void write_telemetry_bundle()
     megaton_status(("telemetry saved: " + dir).c_str());
     fnv_host_log("[telemetry] done\n");
 }
+// The menu action only writes the small report: copying the open log from here froze the game on some cards. The log
+// itself is always on the card (megaton.log), and the full bundle (with the log) is written automatically at exit.
 void save_telemetry()
 {
-    megaton_status("saving telemetry...");
-    fnv_host_spawn_stack([](void*) { write_telemetry_bundle(); }, nullptr, 1u << 20);
+    write_telemetry_bundle(false);
+    megaton_status(("report saved; the log is " + std::string(fnv_host_log_path())).c_str());
 }
 
 int g_shot_no = 0;
@@ -293,15 +298,16 @@ void load_settings()
     g_game_dir = dir;
     g_ini_path = dir + "/megaton.ini";
     const std::string path = g_ini_path;
-    bool show_fps = false, profile = true, threads = true;
+    bool show_fps = false, profile = false, threads = true;
     std::string graphics = "medium";
     int frames_ahead = 2;
     std::string barriers = "all";                   // GPU pipeline barriers: all (safe) | fine (scoped)
     std::string layouts = "general";                // image layouts: general (safe) | optimal (compressed)
     std::string crash = "on";                        // crash logging: flush the log every frame so a crash keeps its tail
-    g_settings = {{"show_fps", "0"},  {"profile", "1"},    {"graphics", "medium"},
+    bool mem_guard = false;                          // the allocator's use-after-free detector (debug only, costs CPU)
+    g_settings = {{"show_fps", "0"},  {"profile", "0"},    {"graphics", "medium"},
                   {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "all"},
-                  {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}};
+                  {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}};
     bool stats = false;                              // the stats panel (frame time, GPU, heaps) over the game
     std::set<std::string> seen;                     // the options the file has
     if (FILE* f = fopen(path.c_str(), "r"))
@@ -322,6 +328,7 @@ void load_settings()
             if (!strcmp(key, "layouts")) layouts = val;        // general | optimal (image layouts)
             if (!strcmp(key, "crash_log")) crash = val;        // on | off (flush the log every frame)
             if (!strcmp(key, "stats")) stats = v != 0;          // the stats panel
+            if (!strcmp(key, "mem_guard")) mem_guard = v != 0;  // the allocator's detector
             seen.insert(key);
         }
         fclose(f);
@@ -330,7 +337,7 @@ void load_settings()
     static const struct { const char* key; const char* text; } kDefaults[] = {
         {"show_fps", "# show_fps: 1 shows the frames-per-second counter in the top-left corner, 0 hides it\nshow_fps=0\n"},
         {"profile", "# profile: 1 writes where the game's time goes to megaton.log every 10 seconds (for performance work), "
-                    "0 stops it\nprofile=1\n"},
+                    "0 stops it (default: off, the sampler costs a few percent)\nprofile=0\n"},
         {"graphics", "# graphics: low, medium, high or ultra. low and medium are the game's own Low and Medium presets, minus\n"
                      "#   their texture, HDR and filtering cuts (the console's GPU has room; its CPU does not). high: the\n"
                      "#   game's defaults. ultra: its Very High preset (longest view distances, shadows, full water), the\n"
@@ -349,6 +356,9 @@ void load_settings()
         {"crash_log", "# crash_log: on (default) flushes megaton.log to the card every frame, so if the game crashes the log\n"
                       "#   keeps the final moments (and any GPU-fault detail) instead of losing the last second. off keeps\n"
                       "#   the once-a-second flush (a few fewer card writes); turn off only once crashes are sorted.\ncrash_log=on\n"},
+        {"mem_guard", "# mem_guard: 1 turns on the allocator's use-after-free detector (fills freed blocks with a trap and\n"
+                      "#   keeps a 32 MB quarantine, and records the allocation site of every block: useful for diagnostics,\n"
+                      "#   several percent of the CPU). 0 (default) is a plain heap.\nmem_guard=0\n"},
         {"stats", "# stats: 1 shows the stats panel in the top-left corner while playing (fps, frame time, GPU time,\n"
                   "#   draws, guest heap, free process memory); 0 hides it. Also in the in-game menu.\nstats=0\n"},
         {"cpu_mhz", "# cpu_mhz: 0 asks the console for its highest CPU rate (1785 MHz on Switch 1). Set 1020 for the\n"
@@ -396,7 +406,7 @@ void load_settings()
         "bAutoWaterSilhouetteReflections:Water=0;bForceHighDetailReflections:Water=1;bDoHighDynamicRange:BlurShaderHDR=1";
     static const char* const kThreads =
         "bUseThreadedAI:General=1;bUseThreadedMorpher:General=1;bUseThreadedBlood:General=1;"
-        "bUseThreadedParticleSystem:General=1";
+        "bUseThreadedParticleSystem:General=1;bUseThreadedTempEffects:General=1";
     std::string ini = graphics == "low" ? kLow : graphics == "medium" ? kMedium : graphics == "ultra" ? kUltra : "";
     if (threads) ini += std::string(ini.empty() ? "" : ";") + kThreads;
     if (!ini.empty()) setenv("FNV_INI", ini.c_str(), 1);
@@ -546,6 +556,7 @@ bool host_window_request_exit(int code)
                                  : "[switch] the game quit: finishing file writes\n");
     pal_fs_quiesce();                                // waits for a save being put in place; blocks new ones
     host_flush_log();
+    write_telemetry_bundle(true);                    // the session's bundle, log included, with nothing else running
     appletUnlockExit();
     _exit(code);                                     // libnx closes its services and returns to hbmenu; no C++
                                                      // destructors while the game's threads still run

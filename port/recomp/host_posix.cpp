@@ -103,6 +103,9 @@ const uint32_t kNullGuard = 0x00010000u;
 #ifndef FNV_HOST_STACK_MB
 #define FNV_HOST_STACK_MB 64
 #endif
+#ifndef FNV_HOST_HEAP_MB
+#define FNV_HOST_HEAP_MB 992
+#endif
 const uint64_t kWindowSize = (uint64_t)FNV_GUEST_WINDOW_MB << 20;
 const uint32_t kHeapLo1 = 0x01600000u, kHeapHi1 = 0x10000000u;
 // The game's fixed-address reservations all live in 0x10000000..0x2f100000 (about 500 MB of 4/8/32 MB blocks, see the
@@ -1310,7 +1313,7 @@ extern "C" void __libnx_initheap(void)
         // 2048 MB gave it 1370 MB, which a full cell with the DLC masters exhausted (null allocation -> crash). 2240 MB
         // gives it ~1560 MB; the host heap comes down to 896 MB, which still covers the 128 MB game stack, Mesa's own
         // state (~800 MB in the wasteland) and the file buffers.
-        const size_t host = (size_t)992 << 20;
+        const size_t host = (size_t)FNV_HOST_HEAP_MB << 20;
         for (size_t want = window + host; want >= ((size_t)256 << 20); want -= (size_t)256 << 20)
             if (R_SUCCEEDED(svcSetHeapSize(&addr, want))) { size = want; break; }
         if (!size) diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_HeapAllocFailed));

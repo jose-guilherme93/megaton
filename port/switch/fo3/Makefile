@@ -43,13 +43,18 @@ PORT	:=	fnv_recomp_rt.cpp fnv_intrinsics.cpp pal_kernel.cpp fo3_memmgr.cpp pal_f
 # No LTO for the first Switch 1 build: 64 shards plus the platform layer already make a large link, and the console's
 # CPU budget is tight enough that a working binary is worth more than the last few percent. Add -flto=8 to OPT later.
 OPT		?=	-O3
+# Memory split, in MB: the guest window (the game's heap lives inside it) and the host heap (Mesa, stacks, the
+# renderer). Measured, not guessed: 2176 + 992 = 3168 MB is what the kernel accepted. Change here, or on the command
+# line: make WINDOW_MB=2048 HOST_MB=1024.
+WINDOW_MB	?=	2176
+HOST_MB	?=	992
 EXTRA	?=
 export TSO	?=	1
 ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 CFLAGS	:=	$(OPT) -ffunction-sections -fdata-sections $(ARCH) -w \
 			-fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks \
 			-DFNV_GUEST_BASE_RUNTIME -DFNV_HAVE_VORBIS -DFNV_HAVE_MPG123 -DFNV_HAVE_FFMPEG -DFNV_TSO_BUILD=$(TSO) \
-			-DFNV_GUEST_WINDOW_MB=2176 -DFNV_GAME_STACK_MB=128 -DFNV_HOST_STACK_MB=16 $(EXTRA)
+			-DFNV_GUEST_WINDOW_MB=$(WINDOW_MB) -DFNV_HOST_HEAP_MB=$(HOST_MB) -DFNV_GAME_STACK_MB=128 -DFNV_HOST_STACK_MB=16 $(EXTRA)
 CFLAGS	+=	$(INCLUDE) -D__SWITCH__ -I$(PORTSRC) -I$(VKD3D)/include
 CXXFLAGS	:= $(CFLAGS) -std=gnu++17
 ASFLAGS	:=	$(ARCH)
