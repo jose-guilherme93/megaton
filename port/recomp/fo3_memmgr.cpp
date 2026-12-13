@@ -19,6 +19,7 @@
 #include "fnv_recomp.h"
 #include "fnv_recomp_host.h"
 #include "guest_heap.h"
+#include "pal.h"
 
 #include <atomic>
 #include <deque>
@@ -72,6 +73,11 @@ void log_stats(const char* why)
              (unsigned long long)(g.pages_used >> 20), (unsigned long long)(g.pages_free >> 20),
              (unsigned long long)(g.largest_free >> 20), (unsigned long long)g.blocks_used,
              (unsigned long long)g_live.load(), (unsigned long long)(q >> 20), (unsigned long long)g_n_fallback.load());
+    fnv_host_log(ln);
+    snprintf(ln, sizeof ln, "[memmgr] pal: heap %llu MB, textures %llu MB, buffers %llu MB, sound %llu MB, vorbis %llu MB\n",
+             (unsigned long long)(g_pal_mem[PAL_MEM_HEAP] >> 20), (unsigned long long)(g_pal_mem[PAL_MEM_TEX] >> 20),
+             (unsigned long long)(g_pal_mem[PAL_MEM_BUF] >> 20), (unsigned long long)(g_pal_mem[PAL_MEM_SOUND] >> 20),
+             (unsigned long long)(g_pal_mem[PAL_MEM_VORBIS] >> 20));
     fnv_host_log(ln);
 #ifdef __SWITCH__
     const struct mallinfo mi = mallinfo();

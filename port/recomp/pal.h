@@ -80,6 +80,9 @@ const char* fnv_host_exe_path();
 const char* fnv_host_log_path();
 //   memory left in the process's budget (Switch: svcGetInfo), for out-of-memory diagnostics
 uint64_t fnv_host_free_mb();
+//   guest allocation is about to fail: the platform layer may drop caches it can rebuild (pal_d3d9 sets this to
+//   release the CPU copy of textures already uploaded to the GPU)
+extern void (*fnv_evict_hook)(uint32_t want);
 
 // Guest-visible handle values: multiples of 4 from here (Win32 pseudo handles -1/-2 stay distinct)
 static const uint32_t kPalHandleBase = 0x00100000u;

@@ -1000,9 +1000,15 @@ void start_ring_dump(const char* path)
 void profiler_start(bool on) { start_profiler(on); }   // host_window_switch.cpp (fo3_settings.ini)
 
 // ---- guest memory for the PAL ----------------------------------------------------------------------------------------
+void (*fnv_evict_hook)(uint32_t want) = nullptr;
 uint32_t fnv_galloc(uint32_t size, bool zero)
 {
     uint32_t p = gheap_alloc(size ? size : 1, zero);
+    if (!p && fnv_evict_hook)
+    {
+        fnv_evict_hook(size);                        // the PAL drops what it can rebuild (texture CPU copies)
+        p = gheap_alloc(size ? size : 1, zero);
+    }
     if (!p) logf("[posix] guest allocation of %u bytes failed\n", size);
     return p;
 }

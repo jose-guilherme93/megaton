@@ -126,6 +126,7 @@ struct Tex                                  // textures, and standalone surfaces
 {
     uint32_t id, kind, fmt, w, h, depth, levels, usage, pool;
     uint32_t obj = 0;                       // guest object (texture or, standalone, the surface)
+    bool rd_locked = false;                 // a D3DLOCK_READONLY was seen: the CPU copy cannot be rebuilt
     std::vector<Level> lv;                  // faces * levels
     std::vector<uint32_t> surf;             // guest surface objects per face*level (lazily)
     Device* dev;
@@ -191,6 +192,57 @@ uint32_t surface_object(Tex* t, uint32_t face, uint32_t level)
     return t->surf[i];
 }
 
+// Every live texture, so the guest heap can ask for its CPU copies back when it runs out. The GPU image is the real
+// texture; the CPU copy only exists for Lock/Unlock, and a static texture is uploaded once and never touched again.
+std::mutex g_texreg_mx;
+std::vector<Tex*> g_texreg;
+uint64_t g_evicted_bytes;
+
+bool evictable(Tex* t)
+{
+    if (!t || t->kind > 1) return false;                  // 2D and cube maps only
+    if (t->usage & (0x1u | 0x2u | 0x200u)) return false;  // render target, depth/stencil, dynamic: it changes
+    if (t->pool == 2 || t->pool == 3) return false;       // SYSTEMMEM/SCRATCH: there is no GPU copy
+    for (const Level& L : t->lv)
+        if (L.locked) return false;
+    return true;
+}
+
+void evict_textures(uint32_t want)
+{
+    static thread_local bool busy = false;
+    if (busy) return;                                     // an eviction inside an eviction
+    busy = true;
+    uint64_t freed = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_texreg_mx);
+        for (int pass = 0; pass < 2 && freed < want; ++pass)
+            for (Tex* t : g_texreg)
+            {
+                if (freed >= want) break;
+                if (!evictable(t)) continue;
+                if (pass == 0 && t->rd_locked) continue;  // first pass: only textures never read back
+                for (Level& L : t->lv)
+                    if (L.mem)
+                    {
+                        fnv_gfree(L.mem);
+                        pal_mem_add(PAL_MEM_TEX, -(int64_t)L.bytes);
+                        L.mem = 0;
+                        freed += L.bytes;
+                    }
+            }
+        g_evicted_bytes += freed;
+    }
+    if (freed)
+    {
+        char m[160];
+        snprintf(m, sizeof m, "[d3d9] evicted %llu MB of texture CPU copies (%llu MB so far) under memory pressure\n",
+                 (unsigned long long)(freed >> 20), (unsigned long long)(g_evicted_bytes >> 20));
+        fnv_host_log(m);
+    }
+    busy = false;
+}
+
 Tex* new_tex(Device* d, uint32_t kind, uint32_t w, uint32_t h, uint32_t depth, uint32_t levels, uint32_t usage, uint32_t fmt,
              uint32_t pool)
 {
@@ -203,6 +255,10 @@ Tex* new_tex(Device* d, uint32_t kind, uint32_t w, uint32_t h, uint32_t depth, u
     t->dev = d;
     t->lv.resize(t->faces() * levels);
     t->surf.resize(t->faces() * levels);
+    {
+        std::lock_guard<std::mutex> lk(g_texreg_mx);
+        g_texreg.push_back(t);
+    }
     emit(OP_CREATE_TEXTURE, {t->id, kind, fmt, t->w, t->h, t->depth, levels, usage});
     return t;
 }
@@ -246,6 +302,11 @@ void upload_level(Tex* t, uint32_t face, uint32_t level, uint32_t x, uint32_t y,
 
 void destroy_tex(Tex* t)
 {
+    {
+        std::lock_guard<std::mutex> lk(g_texreg_mx);
+        for (size_t i = 0; i < g_texreg.size(); ++i)
+            if (g_texreg[i] == t) { g_texreg[i] = g_texreg.back(); g_texreg.pop_back(); break; }
+    }
     emit(OP_DESTROY, {t->id});
     for (Level& L : t->lv)
         if (L.mem) { fnv_gfree(L.mem); pal_mem_add(PAL_MEM_TEX, -(int64_t)L.bytes); }
@@ -279,6 +340,7 @@ void lock_rect(Tex* t, uint32_t face, uint32_t level, uint32_t out, uint32_t rec
     Level& L = t->lv[face * t->levels + level];
     uint32_t x = 0, y = 0, w = t->lw(level), h = t->lh(level);
     if (rect) { x = M32(rect); y = M32(rect + 4); w = M32(rect + 8) - x; h = M32(rect + 12) - y; }
+    if (flags & 0x10) t->rd_locked = true;   // read back: keep the CPU copy for this texture
     L.locked = !(flags & 0x10); L.lx = x; L.ly = y; L.lw = w; L.lh = h;      // D3DLOCK_READONLY: no upload
     uint32_t bb;
     uint32_t off = is_block(t->fmt, &bb) ? (y / 4) * L.pitch + (x / 4) * bb : y * L.pitch + x * bytes_per_pixel(t->fmt);
@@ -1262,6 +1324,8 @@ void d9_CheckDepthStencilMatch(FnvCpu& s) { RET(0, 6); }
 void d9_CheckDeviceFormatConversion(FnvCpu& s) { RET(0, 5); }
 void d9_GetDeviceCaps(FnvCpu& s) { memcpy(gbuf(A(3)), kCaps, sizeof kCaps); RET(0, 4); }
 void d9_GetAdapterMonitor(FnvCpu& s) { RET(0x00050001, 2); }
+struct EvictHook { EvictHook() { fnv_evict_hook = evict_textures; } } g_evict_hook;
+
 void d9_CreateDevice(FnvCpu& s)
 {
     Device* d = new Device;
