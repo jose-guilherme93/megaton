@@ -112,9 +112,18 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
 - **Stats panel** (`stats=1`): fps, frame time, **worst frame of the last 2 s**, GPU ms, draws, guest/process memory,
   resolution + preset, the three clocks, and shader-cache state (`COMPILING SHADER`, `SHADERS n COMPILED / m PIPELINES`,
   `FIRST RUN` when the cache folder was empty at boot).
-- **Shader cache:** `sdmc:/switch/megaton/mesa-cache/` (Mesa disk cache + one `VkPipelineCache` object in the renderer).
-  The first boot after installing a build compiles pipelines (stutters); later boots reuse them. Deleting the folder
-  forces a recompile.
+- **Shader cache:** `sdmc:/switch/megaton/mesa-cache/`. Two layers, both persistent on the card:
+  1. Mesa's own disk cache, which on this driver is a **Fossilize database** (`mesa_shader_cache_sf/nvk_XXXX/foz_cache.foz`,
+     header `FOSSILIZEDB`) — the same format Steam Deck's shader pre-caching uses. It holds the translated shaders.
+  2. `megaton.pcache`: our own `vkGetPipelineCacheData` blob, loaded in `vkCreatePipelineCache` and rewritten at exit
+     (and every two minutes of play if new pipelines appeared). This is the Vulkan equivalent of the "precompiled
+     shaders" file a native game ships: the driver hands back compiled pipelines instead of compiling them.
+
+  The game reaches ~960 D3D9 shaders / ~700 translated variants / ~1072 VkPipelines in a long session, and it keeps
+  creating them while you play (3 at the main menu, 241 by the vault, 798 by Megaton, 1072 after hours), so a new
+  area or material can still compile once. Deleting the folder forces a full recompile; copying `megaton.pcache`
+  between installs of the same game data and driver build skips it (the only "precompile" that exists: the blob is
+  built from the player's own assets, so it cannot ship with the port).
 - **Files next to the game:** `megaton.log` (main log, flushed every frame with `crash_log=on`), `megaton_hang.log`
   (watchdog: stack of every thread when no frame for 8 s), `megaton.ini` (settings), `fnv_prof.txt` (per-function
   counts when built with FNV_PROFILE_STACK), `telemetry/<date>/` (report + settings + log, written automatically at exit),
@@ -190,6 +199,7 @@ Measured (handheld clocks, 1020/384/1331):
 | Open world, graphics=low | 47–50 | ~21 ms; CPU-bound, GPU ~9–13 ms |
 | Megaton saloon (NPCs) | ~25 at ultra, ~30 at medium | AI + lights + shadows |
 | graphics=ultra, open world | ~30 with dips to 25 | ultra adds ~17 ms of CPU (shadows/LOD/water/decals) |
+| graphics=medium, `fps_limit=30`, open world | 27–32 steady | GPU busy 13–17 ms; renderer waits for the game 76–78 % |
 
 The renderer waits for the game 80–90 % of the time: **the wall is the recompiled x86 on one A57 core**, not the GPU.
 The platform layer is ~10 % of the frame; the rest is the game's own code (scene graph, culling, animation, AI, draw
@@ -234,8 +244,14 @@ Remaining levers, in order of expected value:
 
 ## 12. Open issues
 
-- **Stutter hunting:** the pipeline cache should remove compile hitches from the second boot on; verify with `WORST`.
+- **Stutter hunting:** the pipeline cache removes compile hitches for pipelines already seen; a first encounter with a
+  material still compiles (measured: 18 creations over 50 ms in a warm-cache session, out of 1072 pipelines).
   Remaining sources: cell streaming from the SD (BSA reads) and guest-heap page faults as new pages are touched.
+- **Host heap pressure:** `[memmgr] host heap 969 MB used of 971 MB` after a long session — 99.8 % full. It holds the
+  game's thread stacks, all Vulkan device memory (7 × 64 MB blocks) and Mesa's pipeline state, and it grows with the
+  pipeline count. A `WARNING` line now prints above 95 %. Freeing more means moving Vulkan device memory out of the
+  newlib heap or trimming the per-thread stacks (16 MB today); the guest window cannot shrink (2176 MB is what the DLC
+  master load needs) and the total is 3168 of 3285 MB.
 - **RenderingInfo.txt** write fails (`I/O error`) even with full permissions; harmless but unexplained.
 - **Death path:** after the slab fix, the death/menu load should fit; confirm it returns to the menu reliably.
 - **Telemetry menu action:** now writes only the report (no freeze); the full bundle is automatic at exit.
