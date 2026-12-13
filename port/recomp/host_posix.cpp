@@ -1038,10 +1038,15 @@ bool host_window_request_exit(int code);           // host_window_switch.cpp
 extern "C" int __llvm_profile_write_file(void) __attribute__((weak));
 extern "C" void __gcov_dump(void) __attribute__((weak));
 
-[[noreturn]] void host_exit(int code)
+void host_profile_flush()
 {
     if (__llvm_profile_write_file) __llvm_profile_write_file();
     if (__gcov_dump) __gcov_dump();
+}
+
+[[noreturn]] void host_exit(int code)
+{
+    host_profile_flush();
 #ifdef __SWITCH__
     if (host_window_request_exit(code))             // the main thread ends the process; this thread waits for it
         for (;;) svcSleepThread(1000000000ll);
@@ -1352,6 +1357,10 @@ int main(int argc, char** argv)
     exe = s_exe.c_str();
     docs = s_docs.c_str();
     mkdir(s_docs.c_str(), 0777);
+#ifdef FNV_PGO_GEN
+    mkdir("/src/local/pgo", 0777);                   // where the PGO counters go (sdmc:/src/local/pgo)
+    logf("[pgo] training build: profile counters to /src/local/pgo\n");
+#endif
     g_log_path = here + "/megaton.log";
     g_log = fopen(g_log_path.c_str(), "w");
     if (g_log) setvbuf(g_log, nullptr, _IOFBF, 1 << 16);

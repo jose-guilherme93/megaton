@@ -56,9 +56,22 @@ CFLAGS	:=	$(OPT) -ffunction-sections -fdata-sections $(ARCH) -w \
 			-DFNV_GUEST_BASE_RUNTIME -DFNV_HAVE_VORBIS -DFNV_HAVE_MPG123 -DFNV_HAVE_FFMPEG -DFNV_TSO_BUILD=$(TSO) \
 			-DFNV_GUEST_WINDOW_MB=$(WINDOW_MB) -DFNV_HOST_HEAP_MB=$(HOST_MB) -DFNV_GAME_STACK_MB=128 -DFNV_HOST_STACK_MB=16 $(EXTRA)
 CFLAGS	+=	$(INCLUDE) -D__SWITCH__ -I$(PORTSRC) -I$(VKD3D)/include
+# Profile-guided optimization. PGO=gen builds with counters (slow, for one training session; the profiles are written to
+# /src/local/pgo, which on the console is sdmc:/src/local/pgo). Pull that folder to local/pgo (so the container sees it as
+# /src/local/pgo) and build PGO=use: the same sources compiled with the real branch and call counts.
+PGO	?=	off
+ifeq ($(PGO),gen)
+CFLAGS	+=	-fprofile-generate=/src/local/pgo -fprofile-update=atomic -DFNV_PGO_GEN
+endif
+ifeq ($(PGO),use)
+CFLAGS	+=	-fprofile-use=/src/local/pgo -fprofile-correction -Wno-missing-profile
+endif
 CXXFLAGS	:= $(CFLAGS) -std=gnu++17
 ASFLAGS	:=	$(ARCH)
 LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) $(OPT) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map)
+ifeq ($(PGO),gen)
+LDFLAGS	+=	-fprofile-generate=/src/local/pgo           # links the counter runtime (libgcov)
+endif
 LIBS	:=	$(VKD3D)/.libs/libvkd3d-shader.a -lvulkan -lzstd -lexpat -lvorbisfile -lvorbis -logg -lmpg123 \
 			-lavformat -lavcodec -lswresample -lavutil -ldav1d -lbz2 -lz -lnx
 LIBDIRS	:=	$(PORTLIBS) $(LIBNX)

@@ -590,7 +590,8 @@ bool host_window_request_exit(int code)
                                  : "[switch] the game quit: finishing file writes\n");
     pal_fs_quiesce();                                // waits for a save being put in place; blocks new ones
     host_flush_log();
-    write_telemetry_bundle(true);                    // the session's bundle, log included, with nothing else running
+    write_telemetry_bundle(true);
+    host_profile_flush();                            // a PGO=gen build writes its counters here (no-op otherwise)
     appletUnlockExit();
     _exit(code);                                     // libnx closes its services and returns to hbmenu; no C++
                                                      // destructors while the game's threads still run
