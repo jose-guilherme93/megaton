@@ -251,7 +251,31 @@ Remaining levers, in order of expected value:
 | Crash walking a known area | slab blocks identified by 16-bit magic + tag; a foreign block matched | four-way consistency check |
 | RenderingInfo.txt `w+b` fails with EIO | unknown; the file is diagnostic only | open issue |
 
-## 12. What the first stall-watch session found (evidence)
+## 12. Freezes: what the stall watch measured
+
+The music player was the biggest one: `mpg123_scan` walks the whole file to build an exact length and seek table, and it
+ran on the game's thread. Every music change froze the game 2–3 s (`[stall] ... IMediaControl::Run`, right next to
+`[music] Data/Music/...mp3`). Most tracks carry a VBR/Xing header that gives the same length from the first pages, so the
+scan now only happens when there is no header, and the load time is logged (`(header, 3 ms)`).
+
+Slow archive reads, for reference (a 4.8 MB read of Textures.bsa is 61 ms: the card is not the problem):
+
+```
+[fs] slow read DATA/Fallout - Textures.bsa @189450c want 4816896 got 4816896: 65 ms
+```
+
+And one 7.8 s stall in the game's own code (`no platform call`) whose return addresses are now printed, to map with
+f3_decomp.
+
+## 12b. The intro movie does not exist in this port
+
+`[bink]` never appears in a log: the game never opens a movie. Fallout 3 keeps the opening in `sIntroMovie=Fallout INTRO
+Vsk.bik` (`[General]`) and only *preloads* it when `bPreloadIntroSequence=1`; `SIntroSequence` is empty in its own INI, so
+emptying that key changed nothing (the `intro` switch looked broken because it was working on a key the game does not
+use). The override now empties `sIntroMovie`, `SIntroSequence` and `SMainMenuMovieIntro` and sets
+`bPreloadIntroSequence=0`. The wait before the menu is load time, not a movie.
+
+## 12c. First stall-watch session (superseded, kept for the method)
 
 ```
 [stall] 3051 ms (frame 1)    IMediaControl::Run            the intro movie (DirectShow)

@@ -182,12 +182,23 @@ void sink(uintptr_t id, int cmd, const std::string& file, int32_t volume, double
         }
         mpg123_format_none(t->mh);
         mpg123_format(t->mh, t->rate, t->channels, MPG123_ENC_SIGNED_16);
-        mpg123_scan(t->mh);                                       // exact length (and seek table)
+        // mpg123_scan walks the whole file to build an exact length and seek table, and it ran on the game's thread: every
+        // music change froze the game for 2-3 s (the stall watch caught it inside IMediaControl::Run). Most tracks carry
+        // a VBR/Xing header that gives the same length from the first pages, so only scan when there is none.
+        const double t_open = now_s();
         off_t len = mpg123_length(t->mh);
+        bool scanned = false;
+        if (len <= 0)
+        {
+            mpg123_scan(t->mh);
+            len = mpg123_length(t->mh);
+            scanned = true;
+        }
         Graph* g = (Graph*)id;
         if (len > 0) g->duration = (double)len / t->rate;         // the graph's lock is held by our caller
         char m[400];
-        snprintf(m, sizeof m, "[music] %s: %ld Hz, %d ch, %.1f s\n", file.c_str(), t->rate, t->channels, g->duration);
+        snprintf(m, sizeof m, "[music] %s: %ld Hz, %d ch, %.1f s (%s, %.0f ms)\n", file.c_str(), t->rate, t->channels,
+                 g->duration, scanned ? "scanned" : "header", (now_s() - t_open) * 1e3);
         fnv_host_log(m);
     }
     t->gain = vol_gain(volume);

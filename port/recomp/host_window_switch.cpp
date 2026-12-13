@@ -434,7 +434,11 @@ void load_settings()
     if (threads) ini += std::string(ini.empty() ? "" : ";") + kThreads;
     // the intro movie: the game reads SIntroSequence when it starts and plays that .bik before the main menu; empty
     // means none. It is also the first thing that takes a few seconds (a DirectShow graph and a 3 s stall).
-    if (skip_intro) ini += std::string(ini.empty() ? "" : ";") + "SIntroSequence:General=";
+    // Fallout 3 keeps the opening movie in sIntroMovie, not SIntroSequence (which is empty in its own INI), and
+    // preloading it is what makes the wait before the menu. Empty both, and stop the preload.
+    if (skip_intro)
+        ini += std::string(ini.empty() ? "" : ";") +
+               "sIntroMovie:General=;SIntroSequence:General=;bPreloadIntroSequence:General=0;SMainMenuMovieIntro:General=";
     if (!ini.empty()) setenv("FNV_INI", ini.c_str(), 1);
     setenv("FNV_FRAMES_AHEAD", std::to_string(frames_ahead).c_str(), 1);
     setenv("FNV_BARRIER", barriers.c_str(), 1);     // renderer_vk.cpp reads this (fine_barriers())

@@ -954,8 +954,24 @@ void stall_watch(void*)
         if (now != last)
         {
             if (in && stall_ms() - t0 >= 250.0)
-                logf("[stall] %.0f ms with no frame (frame %llu): main thread in %s, ret %08x esp %08x\n",
-                     stall_ms() - t0, (unsigned long long)now, where.c_str(), ret, esp);
+            {
+                // the guest return addresses on that stack: the chain names the code path, mappable with f3_decomp
+                char stk[160] = "";
+                if (g_main_ht && esp >= g_main_ht->stack_lo && esp < g_main_ht->stack_hi)
+                {
+                    size_t used = 0;
+                    int shown = 0;
+                    for (uint32_t p = esp; p + 4 <= g_main_ht->stack_hi && p < esp + 0x800 && shown < 5; p += 4)
+                    {
+                        const uint32_t v = M32(p);
+                        if (!hang_retaddr(v)) continue;
+                        used += (size_t)snprintf(stk + used, sizeof stk - used, "%s%08x", shown ? " " : "", v);
+                        ++shown;
+                    }
+                }
+                logf("[stall] %.0f ms with no frame (frame %llu): main thread in %s, ret %08x esp %08x stack %s\n",
+                     stall_ms() - t0, (unsigned long long)now, where.c_str(), ret, esp, stk);
+            }
             last = now;
             in = false;
             continue;
