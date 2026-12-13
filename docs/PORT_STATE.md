@@ -1,0 +1,253 @@
+# Megaton — port state, decisions and field notes
+
+This is the working memory of the Switch 1 port: what exists, why, what was measured, what broke and what is next.
+It is written for whoever continues the work (including future me). Numbers here were measured on hardware, not guessed.
+
+---
+
+## 1. Goal and constraints
+
+- **Target:** Fallout 3 (PC 1.7.0.3, patched with the Anniversary Patcher) running **natively on the Nintendo Switch 1**
+  as an installable NSP, with the user's own game files on the SD card.
+- **Not emulation:** the x86 executable is lifted function by function and recompiled to AArch64, with a platform layer
+  standing in for Windows (kernel, files, DirectSound, DirectInput, COM) and a Vulkan renderer for D3D9.
+- **Hardware reality:** the Switch 1 application budget is **3285 MB** (measured with `svcGetInfo`), of which the
+  process reserves its whole heap up front (`svcSetHeapSize`). The CPU is a 4× Cortex-A57, stock handheld clocks
+  **1020 MHz CPU / 384 MHz GPU / 1331 MHz EMC**. The 1785 MHz CPU rate is the console's boost, and using it *reduces*
+  overall performance because the power budget then starves GPU/memory.
+- **The user's targets, in order:** stable frame time without stutters, then 30 locked, then as close to 60 as the
+  hardware allows. 60 fps at 1020 MHz in the open world is not physically reachable with this engine; the honest goal is
+  30 steady in heavy scenes and 60 in light ones.
+
+## 2. Repo, remotes, release
+
+- Repository: `jose-guilherme93/megaton` (independent, not a fork; history starts from `Bugel/fo3Ounce` upstream).
+- `origin` = the GitHub repo above, `upstream` = `https://github.com/Bugel/fo3Ounce` (Switch 2 base port).
+- Release `v0.1-alpha` carries `fo3.nsp` (title ID `0100000000ff3000`).
+- PlayPorted (`playported.com/ports/3692-fallout-3/`) indexed the repo automatically (it crawls GitHub topics/releases);
+  nobody submitted it. The listing can be claimed with GitHub login to fix its "Not playable yet" status.
+
+## 3. Layout of the port
+
+```
+port/recomp/
+  fnv_recomp.h, fnv_recomp_rt.cpp, fnv_intrinsics.cpp   portable runtime: dispatch table, guest helpers
+  host_posix.cpp        the Switch host: guest window, VirtualAlloc, threads, log, fault reports, profile flush
+  host_window_switch.cpp the console: surface, audio, pad, clocks, settings store, menu actions, telemetry
+  megaton_ui.*          the in-game menu and stats panel (drawn with a 5x7 font, blitted by the renderer)
+  pal_kernel.cpp        Win32 kernel + files + threads + sync primitives
+  pal_fs_std.cpp        stdio file backend used by pal_kernel (case-insensitive cache, saves)
+  pal_d3d9.cpp          D3D9 -> command ring, textures/buffers/shaders/state
+  renderer_vk.cpp       Vulkan renderer: consumes the ring, translates shaders with vkd3d-shader, draws
+  pal_dsound.cpp, pal_user.cpp, pal_input.cpp, pal_start.cpp, pal_bink.cpp, pal_d3dx.cpp, pal_dshow.cpp
+  fo3_memmgr.cpp        the game's MemoryManager (0x86b930/0x86ba60/0x86b8c0) -> our allocator (slabs)
+  fo3_bsadbg.cpp        archive diagnostics behind FNV_BSADBG=1
+  guest_heap.cpp        allocator for the guest window (pages + variable blocks)
+port/switch/fo3/        Switch 1 build: Makefile, npdm.json, icon, nacp/npdm
+tools/recomp.py         the recompiler (generates out/recomp/recomp_NN.cpp from Fallout3.exe)
+tools/switch/           build.sh (container), build_vkd3d.sh, build_hacbrewpack.sh, make_nsp.sh, stage_sd.sh, pgo.sh
+```
+
+The lifted shards (`out/recomp/*.cpp`) are generated, git-ignored and rebuilt from the user's executable. The PAL homes
+the host functions; `tools/recomp.py`'s `NATIVE_FUNCS` lists the guest functions we replace (the MemoryManager trio and
+the archive diagnostics).
+
+## 4. Memory model (the most fragile part — read this first)
+
+The process must reserve **one** heap at boot; nothing can grow later. Current split (Makefile variables):
+
+| Piece | Size | Notes |
+|---|---|---|
+| Guest window | **2176 MB** (`WINDOW_MB`) | the 32-bit guest address space; passed to `svcSetHeapSize` first |
+| Host heap | **992 MB** (`HOST_MB`) | what newlib gets: the 128 MB game-thread stack, Mesa/NVK state, file buffers |
+| Total heap | 3168 MB | of the 3285 MB budget; ~105 MB stays for nvmap/GPU and the loader |
+
+Inside the window (guest addresses):
+
+| Range | Use |
+|---|---|
+| `0x00000000-0x0000ffff` | no access (null guard) |
+| `0x00400000-0x0136c000` | the mapped Fallout3.exe |
+| `0x01600000-0x10000000` | guest heap (low, 234 MB) |
+| `0x10000000-0x30000000` | fixed-address area: the game's own `VirtualAlloc` reservations (it reserves up to `0x2f000000`) |
+| `0x30000000-<window-16MB>` | guest heap (high, ~1392 MB) |
+| `0xf0000000-0xffffffff` | host-function dispatch keys (never dereferenced) |
+
+Guest heap total ≈ **1626 MB**. The game's `MemoryManager` (all small game objects) lives here, as do D3D9 texture CPU
+copies and buffers. Observed peaks: ~1590 MB used during a death/menu load.
+
+**Allocator (`fo3_memmgr.cpp`):** the game's allocator is replaced (crash-free compared to the original). Blocks up to
+1 KB come from **64 KB slabs per size class** (16-byte header, lock-free free lists); bigger blocks use a 32-byte header.
+`mem_guard=1` enables the old use-after-free detector (32-byte headers, trap fill, 32 MB quarantine, allocation-site
+stack scans) — useful for debugging, costs several percent of CPU, so it is **off by default**.
+
+A small block identifies itself with four consistent words (32-bit magic before the payload, live/dead tag, size ≤ 1 KB,
+class matching the size). An earlier 16-bit magic matched foreign blocks under load and corrupted the heap — do not
+weaken this check.
+
+**PAL memory:** textures hold a CPU copy in the guest heap for Lock/Unlock (`PAL_MEM_TEX`, ~145 MB typical), plus vertex
+and index buffers (~25 MB), sound and vorbis. When an allocation fails, `fnv_evict_hook` lets `pal_d3d9` drop the CPU
+copies of static, already-uploaded textures and retries (`evict_textures`). In practice the game's own blocks are the
+consumer, not the textures.
+
+**Lessons learned the hard way:**
+
+- Reserving less than ~900 MB for the host heap starves the game's thread stacks and Mesa → black screen with audio.
+- Requesting every byte the kernel accepts leaves nvmap with nothing → texture creation fails at load.
+- The guest heap ran out during the DLC master load (DLC masters add a lot) with 2048 MB window; 2176 MB + the fixed-area
+  reduction fixed it. "Largest run 0 MB" with tens of MB free means fragmentation, not just exhaustion.
+- 6.5M small blocks (a death/menu load) with 32-byte headers is what forced the slab allocator.
+
+## 5. Clocks
+
+`host_window_switch.cpp` opens `clkrst` sessions for **CPU (PcvModuleId_CpuBus)**, **GPU (PcvModuleId_Gpu)** and
+**EMC (PcvModuleId_Emc)** and sets, by default, the handheld maxima from `megaton.ini`: `cpu_mhz=1020`,
+`gpu_mhz=0` (mode maximum: 384 handheld / 768 docked), `emc_mhz=1600` (the console offers 1331 on this unit).
+The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it measurably reduced frame rate.
+
+## 6. Menu, overlays, telemetry, logs
+
+- **In-game menu:** `L + R + D-pad up`. Items: Resume, FPS counter, Stats overlay, Frame limit (off/30/60), Graphics
+  preset, Screenshot, Save telemetry, Quit (double press). While open the game receives neutral pad input.
+- **Stats panel** (`stats=1`): fps, frame time, **worst frame of the last 2 s**, GPU ms, draws, guest/process memory,
+  resolution + preset, the three clocks, and shader-cache state (`COMPILING SHADER`, `SHADERS n COMPILED / m PIPELINES`,
+  `FIRST RUN` when the cache folder was empty at boot).
+- **Shader cache:** `sdmc:/switch/megaton/mesa-cache/` (Mesa disk cache + one `VkPipelineCache` object in the renderer).
+  The first boot after installing a build compiles pipelines (stutters); later boots reuse them. Deleting the folder
+  forces a recompile.
+- **Files next to the game:** `megaton.log` (main log, flushed every frame with `crash_log=on`), `megaton_hang.log`
+  (watchdog: stack of every thread when no frame for 8 s), `megaton.ini` (settings), `fnv_prof.txt` (per-function
+  counts when built with FNV_PROFILE_STACK), `telemetry/<date>/` (report + settings + log, written automatically at exit),
+  `screenshots/`, `docs/My Games/Fallout3/Saves/` (the game's saves).
+- **Telemetry:** the menu item writes only the small report (copying the open log from there froze the game once); the
+  full bundle with the log is written at exit, after the file system is quiesced.
+
+## 7. Settings reference (`megaton.ini`, created with defaults on first start)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `show_fps` | 0 | the old 3×5 fps counter in the corner |
+| `profile` | 0 | 1 = per-function profiler every 10 s (costs a few percent) |
+| `graphics` | medium | low/medium/high/ultra: INI overrides (shadows, LOD, decals, water, HDR). Do **not** change texture quality |
+| `frames_ahead` | 2 | frames the game may prepare ahead (2 smoother, 1 less latency) |
+| `threads` | 1 | the game's own threaded AI/particles/blood/morpher/temp effects |
+| `barriers` | all | GPU pipeline barriers: `all` (safe) or `fine` (scoped, faster; once caused a hang — test alone) |
+| `layouts` | general | image layouts: `general` (safe) or `optimal` (compressed; same caution) |
+| `crash_log` | on | flush the log every frame so a crash keeps its tail |
+| `stats` | 0 | the stats panel |
+| `mem_guard` | 0 | the allocator's use-after-free detector |
+| `fps_limit` | 0 | 0/30/60 present-rate cap |
+| `cpu_mhz` `gpu_mhz` `emc_mhz` | 1020 / 0 / 1600 | clocks (0 = mode maximum) |
+
+Environment switches: `FNV_BSADBG=1` (per-read archive traces), `FNV_MEMMGR_OFF=1` (the game's own allocator),
+`FNV_MEM_GUARD=1`, `FNV_SNAP`, `FNV_PROFILE_STACK`, `FNV_FIRST_RUN` (set by the host), `MESA_SHADER_CACHE_*`.
+
+## 8. Build and install
+
+```sh
+sh tools/switch/build.sh port/switch/fo3 make -j6            # shards + port -> fo3.elf/nro (container, ~20 min cold)
+sh tools/switch/build.sh port/switch/fo3 make fo3.nso
+sh tools/switch/make_nsp.sh                                 # -> dist/fo3.nsp (needs local/tools/hacbrewpack + keys)
+```
+
+Make variables: `WINDOW_MB`, `HOST_MB`, `TSO` (0 default, 1 = x86 store-order emulation with release stores),
+`PGO=gen|use` (see below), `OPT` (-O3).
+
+Install over DBI's MTP:
+
+```sh
+export XDG_RUNTIME_DIR=/run/user/1000
+kioclient cp file:///.../dist/fo3.nsp "mtp:/DBI MTP Responder/5: Instalação no cartão SD/0100000000ff3000.nsp"
+```
+
+Game files (`Fallout3.exe`, `Data/`, INIs, NRO) go to `sdmc:/switch/megaton/` with `tools/switch/stage_sd.sh`
+(it verifies every file byte for byte over MTP or a mounted card).
+
+**DBI MTP quirks (cost us hours):**
+
+- It **refuses to overwrite** an existing file: delete first, then copy.
+- The install folder consumes the NSP and installs it; the folder looks empty afterwards.
+- Big writes can truncate silently (we found a `.bsa` identical for 385 MB and garbage after). Always read back and
+  compare; `stage_sd.sh` does.
+- The console must be in DBI's MTP responder; otherwise it enumerates as `057e:2000` and every path fails.
+
+## 9. Measurement playbook
+
+1. `stats=1`, play the scene, read the panel: frame time vs GPU ms tells CPU- or GPU-bound; `WORST` catches hitches.
+2. `profile=1` for a session → `megaton.log` gets `[prof] innermost call: ...` (top guest addresses with %). Map the
+   addresses with `f3_decomp` (`grep` the address in `src/`) to name the hot function.
+3. `[perf]` lines every 5 s: renderer waits for the game %, GPU busy ms, platform-layer %, Present stalls.
+4. Crash → the tail of `megaton.log` has the fault, guest registers, stack return addresses; `megaton_hang.log` when it
+   is a hang. `telemetry/<date>/` bundles both with settings.
+
+## 10. Performance: what we know
+
+Measured (handheld clocks, 1020/384/1331):
+
+| Scene | fps | Notes |
+|---|---|---|
+| Closed interiors | 60 (capped) | light scene |
+| Open world, graphics=low | 47–50 | ~21 ms; CPU-bound, GPU ~9–13 ms |
+| Megaton saloon (NPCs) | ~25 at ultra, ~30 at medium | AI + lights + shadows |
+| graphics=ultra, open world | ~30 with dips to 25 | ultra adds ~17 ms of CPU (shadows/LOD/water/decals) |
+
+The renderer waits for the game 80–90 % of the time: **the wall is the recompiled x86 on one A57 core**, not the GPU.
+The platform layer is ~10 % of the frame; the rest is the game's own code (scene graph, culling, animation, AI, draw
+setup).
+
+Levers already applied: `-O3`, `TSO=0` (plain stores instead of release stores; the FNV port crashed with this, FO3 has
+been stable so far), `mem_guard=0`, profiler off, more of the game's threaded subsystems, pipeline + Mesa shader cache,
+frame limit.
+
+Levers tried and rejected/failed:
+
+- **PGO on device:** three instrumented builds (~160 MB, counters in `.bss`) died right after the guest window was
+  mapped, with no fault, no hang and no exception. Instrumenting only the shards did not help. The pipeline
+  (`PGO=gen/use`, `tools/switch/pgo.sh`, `host_profile_flush`) is in the tree for a future attempt with a smaller
+  instrumentation set; do not spend another evening on it without a serial log.
+- **`barriers=fine` / `layouts=optimal` as defaults:** produced a hang after the first presented frame with the game
+  waiting forever on the D3D start-up thread. Kept as per-run options.
+
+Remaining levers, in order of expected value:
+
+1. **Dead-flag elimination in the recompiler** (10–20 %): every lifted `ADD/SUB` computes ZF/SF/CF/OF/PF even when the
+   next instructions never read them. A conservative basic-block liveness pass in `tools/recomp.py` can replace the
+   macros with non-flag variants. High value, needs care and an A/B test.
+2. **Native replacements for the hottest guest functions** (the FNV port's approach; `native_math.cpp` exists upstream):
+   needs a profile run, then reimplement the top function(s) in C++ and compare with `FNV_NATIVE_CHECK`.
+3. **Graphics preset policy:** 60 in the open world is only plausible at low/medium; make that the documented default and
+   keep ultra as an explicit choice.
+4. GPU-side: the pipeline cache already removes compile hitches; the GPU is below 16 ms at low/medium.
+
+## 11. Fixed bugs and their causes (chronological, for context)
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Purple textures, absurd texture sizes, OOM | `.bsa` files truncated on the SD (identical to 385 MB, garbage after) | re-copy and verify byte for byte |
+| Boot hangs with audio only | 512 MB host heap starved the game thread's 128 MB stack and its worker stacks | keep ~1 GB host heap |
+| Every game thread "SPAWN FAILED" / black screen | `start_thread` only retried sizes ≥ 8 MB after we asked for 2–4 MB | retry down to 1 MB |
+| Overlay toggle crashed the game | one `VkImage` reused for the 960×540 menu and the 480×126 panel; recreation destroyed an image in flight | separate surfaces + deferred destruction |
+| `std::bad_alloc` in the wasteland | host heap at 896 MB with Mesa filling it | 992 MB, window 2176 MB |
+| Freeze/crash on death | guest heap exhausted by 6.5M tiny blocks with 32-byte headers, fragmented to "largest run 0 MB" | size-class slab allocator |
+| Crash walking a known area | slab blocks identified by 16-bit magic + tag; a foreign block matched | four-way consistency check |
+| RenderingInfo.txt `w+b` fails with EIO | unknown; the file is diagnostic only | open issue |
+
+## 12. Open issues
+
+- **Stutter hunting:** the pipeline cache should remove compile hitches from the second boot on; verify with `WORST`.
+  Remaining sources: cell streaming from the SD (BSA reads) and guest-heap page faults as new pages are touched.
+- **RenderingInfo.txt** write fails (`I/O error`) even with full permissions; harmless but unexplained.
+- **Death path:** after the slab fix, the death/menu load should fit; confirm it returns to the menu reliably.
+- **Telemetry menu action:** now writes only the report (no freeze); the full bundle is automatic at exit.
+- **FPS target:** decide with the user whether the default should be `graphics=medium` + `fps_limit=30` (steady) or
+  `low` + limit off (higher, uneven).
+
+## 13. Rules of thumb learned on this port
+
+- Never trust an SD write; verify. The card and the MTP stack both lie.
+- The heap split is a zero-sum budget: guest window + host heap + GPU must fit in 3285 MB.
+- A silent death with no log line is usually memory or the loader, not a logic bug in the game.
+- The guest allocator is on the hot path of everything: measure it, keep its headers small, and validate block identity
+  deterministically.
+- Change one variable per build (TSO, preset, heap, GPU options) and keep the previous NSP on the card for rollback.
+- The console's own clocks are the right default; boost hurts.

@@ -125,6 +125,11 @@ Details of the target are in `port/switch/fo3/Makefile`.
   `megaton.ini`, and the menu's actions.
 - `port/recomp/megaton_ui.cpp` draws the menu; the renderer blits it over the swapchain.
 
+## Project notes
+
+The port's working memory — memory model, clocks, settings, build/install workflow, measurement playbook, performance
+numbers, bug history and next steps — is in [`docs/PORT_STATE.md`](docs/PORT_STATE.md).
+
 ## Credits
 
 Megaton is built on [fo3Ounce](https://github.com/Bugel/fo3Ounce) (the Switch 2 port) and
