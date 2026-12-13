@@ -34,6 +34,21 @@ void fo_0086ba60(FnvCpu& s);   // MemoryManager::Deallocate(ptr)  thiscall, ret 
 void fo_0086b8c0(FnvCpu& s);   // MemoryManager::Size(ptr)        thiscall, ret 4
 
 namespace {
+// mem_trace: a sampled histogram of the guest return address of every allocation. A save load once created 8 million
+// small blocks in twenty seconds and filled the heap; the site that does it is what has to be understood, and this
+// names it (one sample in 64, dumped with the periodic stats and mappable with f3_decomp).
+std::atomic<bool> g_trace_on{false};
+struct TraceSite { uint32_t ret = 0; uint64_t n = 0; };
+TraceSite g_sites[8192];
+std::mutex g_sites_mx;
+void site_add(uint32_t ret)
+{
+    size_t i = (size_t)((ret * 2654435761u) >> 13) & (sizeof g_sites / sizeof g_sites[0] - 1);
+    std::lock_guard<std::mutex> lk(g_sites_mx);
+    for (size_t k = 0; k < 64; ++k, i = (i + 1) & (sizeof g_sites / sizeof g_sites[0] - 1))
+        if (!g_sites[i].ret || g_sites[i].ret == ret) { g_sites[i].ret = ret; ++g_sites[i].n; return; }
+}
+
 constexpr uint32_t kLive = 0x564c4d4du;         // 'MMLV'
 constexpr uint32_t kDead = 0x44414544u;         // 'DEAD'
 constexpr uint32_t kHdr = 32;
@@ -172,6 +187,29 @@ void log_stats(const char* why)
              (unsigned long long)(g_pal_mem[PAL_MEM_BUF] >> 20), (unsigned long long)(g_pal_mem[PAL_MEM_SOUND] >> 20),
              (unsigned long long)(g_pal_mem[PAL_MEM_VORBIS] >> 20));
     fnv_host_log(ln);
+    if (g_trace_on.load(std::memory_order_relaxed))
+    {
+        static TraceSite top[8];
+        {
+            std::lock_guard<std::mutex> lk(g_sites_mx);
+            memset(top, 0, sizeof top);
+            for (const TraceSite& t : g_sites)
+            {
+                if (!t.n) continue;
+                for (int k = 0; k < 8; ++k)
+                    if (t.n > top[k].n) { memmove(&top[k + 1], &top[k], sizeof(TraceSite) * (7 - k)); top[k] = t; break; }
+            }
+            memset(g_sites, 0, sizeof g_sites);
+        }
+        snprintf(ln, sizeof ln, "[memmgr] top allocation sites (sampled):");
+        fnv_host_log(ln);
+        for (const TraceSite& t : top)
+            if (t.n)
+            {
+                snprintf(ln, sizeof ln, "[memmgr]   %08x  %llu samples\n", t.ret, (unsigned long long)t.n);
+                fnv_host_log(ln);
+            }
+    }
 #ifdef __SWITCH__
     // mallinfo's arena is what newlib has sbrk'd so far, which grows to meet demand and is therefore always about equal
     // to what is in use; the budget is the heap the process reserved at boot (FNV_HOST_HEAP_MB). That, not the arena, is
@@ -332,6 +370,9 @@ static void log_big_alloc(FnvCpu& s, uint32_t size)
     fnv_host_log(ln);
 }
 
+// public: host_window_switch.cpp, the mem_trace setting
+void fnv_memmgr_trace(bool on) { g_trace_on = on; }
+
 void f_0086b930(FnvCpu& s_)
 {
     if (!on()) return fo_0086b930(s_);
@@ -346,6 +387,7 @@ void f_0086b930(FnvCpu& s_)
         log_big_alloc(s, size);
     }
     const uint64_t n = g_n_alloc.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (g_trace_on.load(std::memory_order_relaxed) && (n & 63) == 0) site_add(M32(esp));
     if ((n & ((1u << 21) - 1)) == 0) log_stats("periodic");          // every ~2M allocations
     if (size && size <= kSlabMax && !guard_on())
     {

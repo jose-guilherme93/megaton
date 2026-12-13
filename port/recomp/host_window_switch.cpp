@@ -312,11 +312,12 @@ void load_settings()
     std::string aa = "fxaa";                         // antialiasing of the picture: off | fxaa | fxaa+
     bool skip_intro = true;                          // start at the main menu instead of playing the intro movie
     std::string snap_frames;                         // debugging: frames whose picture is written to screenshots/
+    bool mem_trace = false;                          // debugging: sampled allocation sites in the periodic stats
     g_settings = {{"show_fps", "0"},  {"profile", "0"},    {"graphics", "medium"},
                   {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "all"},
                   {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}, {"fps_limit", "0"},
                   {"aa", "fxaa"}, {"intro", "1"},
-                  {"snap_frames", ""}};
+                  {"snap_frames", ""}, {"mem_trace", "0"}};
     bool stats = false;                              // the stats panel (frame time, GPU, heaps) over the game
     std::set<std::string> seen;                     // the options the file has
     if (FILE* f = fopen(path.c_str(), "r"))
@@ -342,6 +343,7 @@ void load_settings()
             if (!strcmp(key, "aa")) aa = val;                  // off | fxaa | fxaa+ (FXAA with sharpening)
             if (!strcmp(key, "intro")) skip_intro = v != 0;     // 0 plays the intro movie, 1 goes straight to the menu
             if (!strcmp(key, "snap_frames")) snap_frames = val; // e.g. 20,60,120,300: PNGs of those frames
+            if (!strcmp(key, "mem_trace")) mem_trace = v != 0;
             seen.insert(key);
         }
         fclose(f);
@@ -381,6 +383,8 @@ void load_settings()
                     "#   rate the console offers.\ncpu_mhz=1020\n"},
         {"gpu_mhz", "# gpu_mhz: the GPU rate. 0 = the mode's own maximum (384 MHz handheld, 768 docked), which is what\n"
                     "#   the port uses by default; pin a lower value to trade frames for battery.\ngpu_mhz=0\n"},
+        {"mem_trace", "# mem_trace: debugging. 1 reports the busiest allocation sites in the periodic stats (one sample in\n"
+                      "#   64), for tracking down a runaway allocator. Off by default.\nmem_trace=0\n"},
         {"snap_frames", "# snap_frames: debugging. A comma list of frame numbers whose picture is written to\n"
                         "#   screenshots/boot_<frame>.png, e.g. 20,60,120,300. Empty (default) writes none.\nsnap_frames=\n"},
         {"intro", "# intro: 1 starts at the main menu (the game's intro movie is skipped), 0 plays it. Also in the\n"
@@ -401,7 +405,15 @@ void load_settings()
             fclose(f);
         }
     rvk_show_fps(show_fps);
+    // The opening sequence is the game's own title cards (no [bink] line ever runs: the .bik is not what is on screen).
+    // It answers to a key press, so tap Escape twice, early enough to land inside the sequence and not the menu.
+    if (skip_intro)
+    {
+        pal_input_script("1500:01,2500:01");
+        fnv_host_log("[switch] intro: tapping Escape to leave the opening sequence\n");
+    }
     rvk_set_fps_limit(fps_limit);
+    fnv_memmgr_trace(mem_trace);
     if (!snap_frames.empty())
     {
         setenv("FNV_SNAP", snap_frames.c_str(), 1);
@@ -450,7 +462,8 @@ void load_settings()
     // preloading it is what makes the wait before the menu. Empty both, and stop the preload.
     if (skip_intro)
         ini += std::string(ini.empty() ? "" : ";") +
-               "sIntroMovie:General=;SIntroSequence:General=;bPreloadIntroSequence:General=0;SMainMenuMovieIntro:General=";
+               "sIntroMovie:General=;SIntroSequence:General=;bPreloadIntroSequence:General=0;SMainMenuMovieIntro:General=;"
+               "fStaticScreenWaitTime:General=0.1";
     if (!ini.empty()) setenv("FNV_INI", ini.c_str(), 1);
     setenv("FNV_FRAMES_AHEAD", std::to_string(frames_ahead).c_str(), 1);
     setenv("FNV_BARRIER", barriers.c_str(), 1);     // renderer_vk.cpp reads this (fine_barriers())

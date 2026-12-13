@@ -267,6 +267,20 @@ Slow archive reads, for reference (a 4.8 MB read of Textures.bsa is 61 ms: the c
 And one 7.8 s stall in the game's own code (`no platform call`) whose return addresses are now printed, to map with
 f3_decomp.
 
+## 12a. The opening is the game's title cards, and the death hang is an allocation storm
+
+Screenshots (`snap_frames`, `screenshots/frame_NNNN.png`) of a boot show, in order: the `PLEASE STAND BY` test card,
+the same card with the camera pulling back, the `Bethesda SOFTWORKS` card, and the `P.0003 LEGAL CARD` — the film-reel
+opening, rendered by the game itself (no `[bink]` line: the .bik is not what is on screen). It answers to a key press, so
+`intro=1` also taps Escape twice 1.5 s and 4 s after start, and empties `sIntroMovie`/`SIntroSequence`/
+`SMainMenuMovieIntro`, clears `bPreloadIntroSequence` and lowers `fStaticScreenWaitTime`.
+
+The death hang, measured: dying loads `Saves/autosave.fos` and then the live block count climbs 1.39M -> 3.12M -> 5.01M
+-> 6.89M -> 8.78M in about twenty seconds (the <64 B class alone, 109 MB of payload), the guest heap runs dry
+(`guest allocation of 65536 bytes failed`), and the main thread sits in `Sleep` for 203 s without a frame. Loading that
+whatever-it-is has to be understood, so `mem_trace=1` samples one allocation in 64 and prints the busiest return
+addresses with the periodic stats (`[memmgr] top allocation sites`), to name the loop.
+
 ## 12b. The intro movie does not exist in this port
 
 `[bink]` never appears in a log: the game never opens a movie. Fallout 3 keeps the opening in `sIntroMovie=Fallout INTRO
