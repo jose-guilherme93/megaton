@@ -1180,7 +1180,7 @@ bool start_thread(pthread_t* th, void* (*fn)(void*), void* arg, size_t stack, co
     pthread_attr_init(&at);
     int r = -1;
 #ifdef __SWITCH__
-    for (size_t sz = stack; sz >= (8u << 20) && r != 0; sz /= 2)
+    for (size_t sz = stack; sz >= (1u << 20) && r != 0; sz /= 2)
     {
         void* mem = malloc(sz + 0x1000);
         if (!mem) { logf("[switch] %s: no memory for a %zu MB stack\n", what, sz >> 20); continue; }
