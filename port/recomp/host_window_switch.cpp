@@ -226,12 +226,17 @@ void copy_file(const std::string& from, const std::string& to)
 // stopped the game (the card is slow and the log can be several MB while a cell streams).
 void write_telemetry_bundle()
 {
-    host_flush_log();
+    // No host_flush_log() here: the game flushes the log itself (crash_log=on does it every frame), and taking the log
+    // mutex from this thread while the game writes is one way to stall it. The copy below is the slow part; each step
+    // is logged so a stall names itself.
+    fnv_host_log("[telemetry] start\n");
     const std::string base = g_game_dir + "/telemetry";
     mkdir(base.c_str(), 0777);
     const std::string dir = base + "/" + stamp();
     mkdir(dir.c_str(), 0777);
+    fnv_host_log("[telemetry] folders ready\n");
     copy_file(fnv_host_log_path(), dir + "/megaton.log");
+    fnv_host_log("[telemetry] log copied\n");
     copy_file(g_ini_path, dir + "/settings.ini");
     copy_file(g_game_dir + "/megaton_hang.log", dir + "/hang.log");
     FILE* f = fopen((dir + "/report.txt").c_str(), "w");
@@ -256,6 +261,7 @@ void write_telemetry_bundle()
         fclose(f);
     }
     megaton_status(("telemetry saved: " + dir).c_str());
+    fnv_host_log("[telemetry] done\n");
 }
 void save_telemetry()
 {
