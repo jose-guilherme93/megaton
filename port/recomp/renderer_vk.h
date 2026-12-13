@@ -30,5 +30,7 @@ void rvk_movie_frame(const uint8_t* bgrx, uint32_t w, uint32_t h);
 void rvk_show_fps(bool on);
 // writes the current back buffer to a PNG at `path` (the in-game menu's screenshot)
 void rvk_screenshot(const char* path);
+// writes the pipeline cache blob to the card (the exit path calls it; safe to call at any time)
+void rvk_pipeline_cache_save();
 // caps the present rate (0 = no cap): a steady 30 is smoother than the 25-45 the game swings through
 void rvk_set_fps_limit(int fps);

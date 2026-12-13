@@ -375,9 +375,10 @@ void draw_stats()
     if (g_stats.compiling)
         snprintf(l5, sizeof l5, "COMPILING SHADER %u...", g_stats.shaders_compiled + 1);
     else if (g_stats.first_run)
-        snprintf(l5, sizeof l5, "FIRST RUN: %u SHADERS, CACHED NEXT", g_stats.shaders_compiled);
+        snprintf(l5, sizeof l5, "FIRST RUN: %u BUILT, CACHED NEXT", g_stats.shaders_compiled);
     else
-        snprintf(l5, sizeof l5, "SHADERS %u COMPILED / %u PIPELINES", g_stats.shaders_compiled, g_stats.shaders_total);
+        snprintf(l5, sizeof l5, "PIPES %u (%u NEW) CACHE %u KB", g_stats.shaders_total, g_stats.shaders_compiled,
+                 g_stats.cache_kb);
     draw_text(px, (int)kStatsW, (int)kStatsH, 10, 120, 2, g_stats.compiling ? kAmber : kDim, l5);
     ++g_version;
 }

@@ -174,9 +174,19 @@ void log_stats(const char* why)
     fnv_host_log(ln);
 #ifdef __SWITCH__
     const struct mallinfo mi = mallinfo();
+    const uint64_t used = (uint64_t)mi.uordblks >> 20, arena = (uint64_t)mi.arena >> 20;
     snprintf(ln, sizeof ln, "[memmgr] host heap %llu MB used of %llu MB\n",
-             (unsigned long long)((uint64_t)mi.uordblks >> 20), (unsigned long long)((uint64_t)mi.arena >> 20));
+             (unsigned long long)used, (unsigned long long)arena);
     fnv_host_log(ln);
+    // The host heap holds the game's thread stacks, Vulkan device memory and Mesa's state. Above 95% a new thread or a
+    // pipeline compile fails with std::bad_alloc, so say it before it happens.
+    if (arena && used * 100 / arena >= 95)
+    {
+        snprintf(ln, sizeof ln,
+                 "[memmgr] WARNING: the host heap is nearly full (%llu%%); a new thread or a pipeline may fail\n",
+                 (unsigned long long)(used * 100 / arena));
+        fnv_host_log(ln);
+    }
 #endif
 }
 

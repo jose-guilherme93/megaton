@@ -31,7 +31,7 @@ struct MegatonStats
     uint64_t heap_free_mb = 0, heap_total_mb = 0, proc_free_mb = 0;
     const char* preset = "";
     uint32_t cpu_mhz = 0, gpu_mhz = 0, emc_mhz = 0;
-    uint32_t shaders_total = 0, shaders_compiled = 0;
+    uint32_t shaders_total = 0, shaders_compiled = 0, cache_kb = 0;
     bool compiling = false, first_run = false;
 };
 

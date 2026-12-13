@@ -387,6 +387,10 @@ struct Shader
 };
 
 VkPipelineCache g_pcache = VK_NULL_HANDLE;
+std::string g_pcache_path;                       // <game folder>/mesa-cache/megaton.pcache, our own blob
+std::atomic<uint32_t> g_pcache_kb{0};
+uint32_t g_pcache_pipes_seen = 0;
+double g_pcache_saved_at = 0;
 std::atomic<uint32_t> g_pipe_total{0}, g_pipe_compiled{0};
 std::atomic<double> g_last_compile{0};     // NVK/Mesa keep compiled pipelines here (and back it with its disk cache)
 std::unordered_map<uint32_t, std::unique_ptr<Tex>> g_tex;
@@ -2143,6 +2147,41 @@ std::atomic<int> g_fps_limit{0};
 double g_menu_t0 = perf_now();
 uint32_t g_menu_frames = 0, g_menu_fps = 0;
 
+// Writes the pipeline cache back to the card. Called when the game is closing and, while it runs, whenever a few new
+// pipelines appeared and a couple of minutes went by, so a crash or a HOME press does not throw the work away.
+void pcache_save()
+{
+    if (!g_dev || !g_pcache || g_pcache_path.empty()) return;
+    size_t n = 0;
+    if (vkGetPipelineCacheData(g_dev, g_pcache, &n, nullptr) != VK_SUCCESS || n < 32) return;
+    std::vector<char> blob(n);
+    if (vkGetPipelineCacheData(g_dev, g_pcache, &n, blob.data()) != VK_SUCCESS) return;
+    const std::string tmp = g_pcache_path + ".tmp";
+    bool ok = false;
+    if (FILE* f = fopen(tmp.c_str(), "wb"))
+    {
+        ok = fwrite(blob.data(), 1, n, f) == n;
+        fclose(f);
+    }
+    if (!ok)                                                   // the card can refuse a rewrite of an open file
+    {
+        remove(g_pcache_path.c_str());
+        if (FILE* f = fopen(g_pcache_path.c_str(), "wb"))
+        {
+            ok = fwrite(blob.data(), 1, n, f) == n;
+            fclose(f);
+        }
+    }
+    else
+    {
+        remove(g_pcache_path.c_str());
+        rename(tmp.c_str(), g_pcache_path.c_str());
+    }
+    g_pcache_kb = (uint32_t)(n / 1024);
+    g_pcache_saved_at = perf_now();
+    rlog("[vk] pipeline cache saved: %zu KB, %u pipelines\n", n / 1024, (uint32_t)g_pipe_total.load());
+}
+
 void menu_blit(VkImage sw)
 {
     ++g_menu_frames;
@@ -2176,6 +2215,12 @@ void menu_blit(VkImage sw)
     st.preset = getenv("FNV_GRAPHICS");
     st.shaders_total = g_pipe_total;
     st.shaders_compiled = g_pipe_compiled;
+    st.cache_kb = g_pcache_kb;
+    if (g_pcache && g_pipe_total.load() != g_pcache_pipes_seen && now - g_pcache_saved_at > 120.0)
+    {
+        g_pcache_pipes_seen = g_pipe_total.load();
+        pcache_save();
+    }
     st.compiling = perf_now() - g_last_compile.load() < 1.0;
     st.first_run = getenv("FNV_FIRST_RUN") != nullptr;
     st.cpu_mhz = fnv_host_cpu_mhz;
@@ -2521,6 +2566,9 @@ VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBitsEXT s
 }
 } // namespace
 
+// public (renderer_vk.h): the exit path writes the pipelines this session compiled
+void rvk_pipeline_cache_save() { pcache_save(); }
+
 // frames presented so far (host_posix.cpp's hang watchdog on the Switch)
 uint64_t rvk_present_count() { return g_present_count.load(std::memory_order_relaxed); }
 
@@ -2636,10 +2684,43 @@ bool rvk_init(const RvkWindow& win)
     if (vkCreateDevice(g_phys, &dci, nullptr, &g_dev) != VK_SUCCESS) { rlog("[vk] cannot create the device\n"); return false; }
     vkGetDeviceQueue(g_dev, g_qfam, 0, &g_queue);
     {
-        // One cache for the whole run: NVK compiles a pipeline the first time a state combination appears, and keeps
-        // the result here (Mesa backs it with its disk cache, enabled by host_window_switch.cpp).
+        // The pipeline cache, and our own copy of it on the card. A VkPipelineCache blob is the thing a native Vulkan
+        // game ships as "precompiled shaders": the driver returns those pipelines without compiling. We cannot ship one
+        // (it is built from the player's own game data and this driver build), so we keep ours at
+        // <game folder>/mesa-cache/megaton.pcache and load it at boot; it grows into a complete set for the install.
+        char dir[512];
+        snprintf(dir, sizeof dir, "%s", fnv_host_exe_path());
+        if (char* slash = strrchr(dir, '/')) *slash = 0;
+        g_pcache_path = std::string(dir) + "/mesa-cache/megaton.pcache";
+        std::vector<char> blob;
+        if (FILE* f = fopen(g_pcache_path.c_str(), "rb"))
+        {
+            fseek(f, 0, SEEK_END);
+            const long n = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            if (n > 0)
+            {
+                blob.resize((size_t)n);
+                if (fread(blob.data(), 1, (size_t)n, f) != (size_t)n) blob.clear();
+            }
+            fclose(f);
+        }
         VkPipelineCacheCreateInfo pc{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-        rlog("[vk] pipeline cache: %s\n", vkCreatePipelineCache(g_dev, &pc, nullptr, &g_pcache) == VK_SUCCESS ? "on" : "unavailable");
+        pc.initialDataSize = blob.size();
+        pc.pInitialData = blob.empty() ? nullptr : blob.data();
+        VkResult pr = vkCreatePipelineCache(g_dev, &pc, nullptr, &g_pcache);
+        if (pr != VK_SUCCESS && !blob.empty())
+        {
+            // a blob written by another driver/build is refused rather than fatal: start empty and overwrite it
+            rlog("[vk] pipeline cache: the saved %zu KB blob was refused, starting empty\n", blob.size() / 1024);
+            pc.initialDataSize = 0;
+            pc.pInitialData = nullptr;
+            pr = vkCreatePipelineCache(g_dev, &pc, nullptr, &g_pcache);
+        }
+        if (pr != VK_SUCCESS) g_pcache = VK_NULL_HANDLE;
+        g_pcache_kb = (uint32_t)(blob.size() / 1024);
+        rlog("[vk] pipeline cache: %s, %zu KB loaded from %s\n", g_pcache ? "on" : "unavailable", blob.size() / 1024,
+             g_pcache_path.c_str());
     }
     p_vkCmdPushDescriptorSetKHR = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(g_dev, "vkCmdPushDescriptorSetKHR");
     if (have_device_fault)

@@ -628,6 +628,7 @@ bool host_window_request_exit(int code)
     pal_fs_quiesce();                                // waits for a save being put in place; blocks new ones
     host_flush_log();
     write_telemetry_bundle(true);
+    rvk_pipeline_cache_save();                       // the compiled pipelines this session earned
     host_profile_flush();                            // a PGO=gen build writes its counters here (no-op otherwise)
     appletUnlockExit();
     _exit(code);                                     // libnx closes its services and returns to hbmenu; no C++
