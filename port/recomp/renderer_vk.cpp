@@ -1860,6 +1860,8 @@ void create_swapchain()
     si.oldSwapchain = g_swapchain;
     VkSwapchainKHR sc;
     VKC(vkCreateSwapchainKHR(g_dev, &si, nullptr, &sc));
+    for (VkImageView v : g_swap_views) vkDestroyImageView(g_dev, v, nullptr);   // before the images they view
+    g_swap_views.clear();
     if (g_swapchain) vkDestroySwapchainKHR(g_dev, g_swapchain, nullptr);
     for (VkSemaphore s : g_swap_done) vkDestroySemaphore(g_dev, s, nullptr);
     g_swapchain = sc;
@@ -1871,7 +1873,6 @@ void create_swapchain()
     g_swap_done.resize(n);
     VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     for (auto& s : g_swap_done) VKC(vkCreateSemaphore(g_dev, &sci, nullptr, &s));
-    for (VkImageView v : g_swap_views) vkDestroyImageView(g_dev, v, nullptr);
     g_swap_views.assign(n, VK_NULL_HANDLE);
     for (uint32_t i = 0; i < n; ++i)
     {
