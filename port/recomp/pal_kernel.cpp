@@ -732,8 +732,8 @@ void k_CreateThread(FnvCpu& s)
     }, new Start{h, fn, arg, o->tid}, host_stack);
     {
         char b[160];
-        snprintf(b, sizeof b, "[pal] CreateThread %08x fn %08x guest stack %u (host %u KB)%s\n", h, fn, guest_stack,
-                 (unsigned)(host_stack >> 10), o->os_thread ? "" : " SPAWN FAILED");
+        snprintf(b, sizeof b, "[pal] CreateThread %08x fn %08x guest stack %u (host %u KB)\n", h, fn, guest_stack,
+                 (unsigned)(host_stack >> 10));
         fnv_host_log(b);
     }
     if (ptid) M32(ptid) = o->tid;

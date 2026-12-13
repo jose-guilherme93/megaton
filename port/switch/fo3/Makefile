@@ -49,7 +49,7 @@ ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 CFLAGS	:=	$(OPT) -ffunction-sections -fdata-sections $(ARCH) -w \
 			-fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks \
 			-DFNV_GUEST_BASE_RUNTIME -DFNV_HAVE_VORBIS -DFNV_HAVE_MPG123 -DFNV_HAVE_FFMPEG -DFNV_TSO_BUILD=$(TSO) \
-			-DFNV_GUEST_WINDOW_MB=2240 -DFNV_GAME_STACK_MB=128 -DFNV_HOST_STACK_MB=16 $(EXTRA)
+			-DFNV_GUEST_WINDOW_MB=2176 -DFNV_GAME_STACK_MB=128 -DFNV_HOST_STACK_MB=16 $(EXTRA)
 CFLAGS	+=	$(INCLUDE) -D__SWITCH__ -I$(PORTSRC) -I$(VKD3D)/include
 CXXFLAGS	:= $(CFLAGS) -std=gnu++17
 ASFLAGS	:=	$(ARCH)
