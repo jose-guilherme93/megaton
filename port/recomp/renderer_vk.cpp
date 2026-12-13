@@ -386,6 +386,7 @@ struct Shader
     std::string name;
 };
 
+VkPipelineCache g_pcache = VK_NULL_HANDLE;     // NVK/Mesa keep compiled pipelines here (and back it with its disk cache)
 std::unordered_map<uint32_t, std::unique_ptr<Tex>> g_tex;
 std::unordered_map<uint32_t, std::unique_ptr<Buf>> g_buf;
 std::unordered_map<uint32_t, std::unique_ptr<Shader>> g_sh;
@@ -1272,7 +1273,7 @@ VkPipeline pipeline_slow(VkShaderModule vsm, VkShaderModule psm, VLayout* L, VkP
     pi.pDynamicState = &dy;
     pi.layout = g_pipe_layout;
     VkPipeline p = VK_NULL_HANDLE;
-    if (vkCreateGraphicsPipelines(g_dev, VK_NULL_HANDLE, 1, &pi, nullptr, &p) != VK_SUCCESS)
+    if (vkCreateGraphicsPipelines(g_dev, g_pcache, 1, &pi, nullptr, &p) != VK_SUCCESS)
     {
         warn_once("pipeline creation failed");
         p = VK_NULL_HANDLE;
@@ -2621,6 +2622,12 @@ bool rvk_init(const RvkWindow& win)
     dci.ppEnabledExtensionNames = dexts.data();
     if (vkCreateDevice(g_phys, &dci, nullptr, &g_dev) != VK_SUCCESS) { rlog("[vk] cannot create the device\n"); return false; }
     vkGetDeviceQueue(g_dev, g_qfam, 0, &g_queue);
+    {
+        // One cache for the whole run: NVK compiles a pipeline the first time a state combination appears, and keeps
+        // the result here (Mesa backs it with its disk cache, enabled by host_window_switch.cpp).
+        VkPipelineCacheCreateInfo pc{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+        rlog("[vk] pipeline cache: %s\n", vkCreatePipelineCache(g_dev, &pc, nullptr, &g_pcache) == VK_SUCCESS ? "on" : "unavailable");
+    }
     p_vkCmdPushDescriptorSetKHR = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(g_dev, "vkCmdPushDescriptorSetKHR");
     if (have_device_fault)
         p_vkGetDeviceFaultInfoEXT = (PFN_vkGetDeviceFaultInfoEXT)vkGetDeviceProcAddr(g_dev, "vkGetDeviceFaultInfoEXT");

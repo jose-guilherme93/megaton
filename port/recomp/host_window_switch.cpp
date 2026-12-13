@@ -542,6 +542,17 @@ bool host_window_open()
     NWindow* win = nwindowGetDefault();
     const uint32_t w = 1280, h = 720;               // the handheld screen's native size (docked: scaled to 1080p)
     nwindowSetDimensions(win, w, h);
+    {
+        // Mesa's disk cache for compiled shaders/pipelines: NVK compiles a pipeline on first use, and without the cache
+        // that happens again every boot (and mid-game for new state, which is the stutter). On the card it survives.
+        std::string dir = fnv_host_exe_path();
+        dir = dir.substr(0, dir.find_last_of('/')) + "/mesa-cache";
+        mkdir(dir.c_str(), 0777);
+        setenv("MESA_SHADER_CACHE_DIR", dir.c_str(), 1);
+        setenv("MESA_SHADER_CACHE_MAX_SIZE", "1G", 1);
+        setenv("MESA_SHADER_CACHE_DISABLE", "false", 1);
+        setenv("MESA_DISK_CACHE_SINGLE_FILE", "1", 1);
+    }
     static const char* const exts[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_NN_VI_SURFACE_EXTENSION_NAME};
     RvkWindow rw{exts, 2, make_surface, nullptr, w, h};
     if (!rvk_init(rw)) return false;
