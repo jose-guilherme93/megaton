@@ -12,7 +12,8 @@ FnvFn fnv_lookup(uint32_t addr);
 uint32_t fnv_function_count();
 uint32_t fnv_host_register(const char* name, HostFn fn);   // returns the guest address of the host function
 const char* fnv_host_name(uint32_t addr);
-uint32_t fnv_host_current(const FnvCpu& s);                 // index of the host function being dispatched on s's thread
+uint32_t fnv_host_current(const FnvCpu& s);
+uint32_t fnv_main_host_call();                              // i+1 while the main thread is inside platform call i, else 0                 // index of the host function being dispatched on s's thread
 uint32_t fnv_guest_call(FnvCpu& s, uint32_t fn, const uint32_t* args, int nargs);
 
 // platform

@@ -170,6 +170,8 @@ uint32_t fnv_host_register(const char* name, HostFn fn)
 }
 
 uint32_t fnv_host_current(const FnvCpu& s) { return s.host_index; }
+std::atomic<uint32_t> g_main_call{0};
+uint32_t fnv_main_host_call() { return g_main_call.load(std::memory_order_relaxed); }
 
 #if UINTPTR_MAX == 0xffffffffu
 uint32_t fnv_hobj_put(void* p) { return (uint32_t)(uintptr_t)p; }
@@ -292,6 +294,9 @@ extern "C" void fnv_dispatch(FnvCpu& s, uint32_t addr)
     {
         const uint32_t i = (addr - hb) / 16u;
         s.host_index = i;
+        // What the main thread is inside right now (i + 1, 0 when it is back in the game's own code), for the stall
+        // watch: host_index itself is not cleared, so on its own it would name a call that returned long ago.
+        if (&s == g_timed_cpu) g_main_call.store(i + 1, std::memory_order_relaxed);
 #ifdef FNV_PROFILE_STACK
         // the profiler sees a platform-layer call as a frame of its own (its host-function address, fnv_host_name)
         struct ProfFrame
@@ -311,11 +316,16 @@ extern "C" void fnv_dispatch(FnvCpu& s, uint32_t addr)
             g_timing = true;
             g_host[i](s);
             g_timing = false;
+            if (&s == g_timed_cpu) g_main_call.store(0, std::memory_order_relaxed);
             g_host_ns.fetch_add((host_ticks() - t0) * kTimeEvery, std::memory_order_relaxed);
             return;
         }
         if (!g_trace_host)
-            return g_host[i](s);
+        {
+            g_host[i](s);
+            if (&s == g_timed_cpu) g_main_call.store(0, std::memory_order_relaxed);
+            return;
+        }
         uint32_t ret = M32(s.esp), a0 = M32(s.esp + 4), a1 = M32(s.esp + 8), a2 = M32(s.esp + 12);
         g_host[(addr - hb) / 16u](s);
         char buf[200];

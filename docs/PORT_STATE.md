@@ -154,6 +154,7 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
 | `mem_guard` | 0 | the allocator's use-after-free detector |
 | `fps_limit` | 0 | 0/30/60 present-rate cap (an absolute deadline, spun for the last millisecond) |
 | `aa` | fxaa | off / fxaa / fxaa+: antialiasing of the finished picture (the game has none) |
+| `intro` | 1 | 1 skips the intro movie and starts at the main menu, 0 plays it. Applies at the next start |
 | `cpu_mhz` `gpu_mhz` `emc_mhz` | 1020 / 0 / 1600 | clocks (0 = mode maximum) |
 
 Environment switches: `FNV_BSADBG=1` (per-read archive traces), `FNV_MEMMGR_OFF=1` (the game's own allocator),
@@ -250,11 +251,35 @@ Remaining levers, in order of expected value:
 | Crash walking a known area | slab blocks identified by 16-bit magic + tag; a foreign block matched | four-way consistency check |
 | RenderingInfo.txt `w+b` fails with EIO | unknown; the file is diagnostic only | open issue |
 
-## 12. Open issues
+## 12. What the first stall-watch session found (evidence)
 
-- **A ~1 s freeze while walking** (seen once, right before a HOME press): the stall watch above is in place to name it;
-  no measurement yet. The pipeline cache blob is now written only at exit, because rewriting 2 MB on the renderer
-  thread every two minutes was itself a hitch.
+```
+[stall] 3051 ms (frame 1)    IMediaControl::Run            the intro movie (DirectShow)
+[stall]  975 ms (frame 391)  ReadFile                      return to 00c17d13
+[stall] 2175 ms (frame 2140) ReadFile                      return to 00c17d13
+[stall] 2425 ms (frame 2935) InterlockedDecrement
+[stall] 3651 ms (frame 4913) LeaveCriticalSection          return to 00bf3626
+[stall] 1950 ms (frame 4915) IDirectSoundBuffer8::GetStatus
+[stall] 2600 ms (frame 5274) ReadFile
+```
+
+So the freezes are seconds long, not frames: the game's thread blocks. `ReadFile` is the archive stream reading from the card
+on the game's thread, and every read over 40 ms is now logged as `[fs] slow read <file> @<offset> want/got: <ms>` so the
+stall line and the file can be matched. The intro movie (3 s, once) is gone with `intro=1`.
+
+## 13. Open issues
+
+- **Freezes of 1–3 s:** measured (section 12). Now attributed per stall, with the slow file read named. Next: decide
+  whether the archive stream can be moved off the game thread or served from a bigger cache.
+- **Freeze on death (fixed candidate):** the death/menu load took the process to its limit; `[vk] out of video memory for
+  a 512x512 texture (process free 18 MB)` shows the renderer failing to get a whole 64 MB block for a 4 MB texture. The
+  game answers a failed texture by retrying, and the retries leaked: live blocks went 1.4M -> 10.1M in a few minutes and
+  the guest heap hit `27 MB free, largest run 0 MB`. Two fixes: `gpu_alloc` now steps down 64/32/16/8/4/2/1 MB (and
+  finally to the request size) instead of failing, and a failing guest allocation is logged 32 times, not 455,000 (that
+  log alone wrote 20 MB to the card and made the stall far worse).
+- **Antialiasing not visible:** the pass is created and runs (`[vk] antialiasing: FXAA pass ready`, and the new
+  `filtering WxH into WxH` line), so the question is whether the effect is strong enough at 720p; take two screenshots,
+  `aa=off` and `aa=fxaa`, at the same spot to compare pixel by pixel.
 
 - **Stutter hunting:** the pipeline cache removes compile hitches for pipelines already seen; a first encounter with a
   material still compiles (measured: 18 creations over 50 ms in a warm-cache session, out of 1072 pipelines).

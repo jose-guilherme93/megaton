@@ -1026,7 +1026,20 @@ void k_ReadFile(FnvCpu& s)
     const bool bsa = path_is_archive(o->path);
     const int64_t at = bsa ? pal_fs_tell(o->f) : -1;
     const size_t want = A(2);
+    const auto t0 = std::chrono::steady_clock::now();
     size_t n = pal_fs_read(gbuf(A(1)), want, o->f);
+    // A read that takes a long time is a freeze on the game's thread (the archive streams are synchronous). Name it, so
+    // a stall in the stall watch can be matched to the file it came from.
+    {
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (ms >= 40.0)
+        {
+            static std::atomic<int> slow{0};
+            if (slow.fetch_add(1) < 60)
+                bsaio("[fs] slow read %s @%llx want %zu got %zu: %.0f ms\n", o->path.c_str(),
+                      (unsigned long long)at, want, n, ms);
+        }
+    }
     if (bsa && bsaio_on())
     {
         static std::atomic<int> tail{0}, shortfall{0};

@@ -968,21 +968,14 @@ void stall_watch(void*)
         }
         if (g_main_ht)
         {
-            const uint32_t e = g_main_ht->cpu.esp;
-            const uint32_t hb = fnv_host_base() + 16u * g_main_ht->cpu.host_index;
-            const char* name = g_main_ht->cpu.host_index ? fnv_host_name(hb) : "";
-            if (name && *name && *name != '?')
-            {
-                where = name;
-                ret = e >= g_main_ht->stack_lo && e < g_main_ht->stack_hi ? M32(e) : 0;
-                esp = e;
-            }
-            else if (where.empty())
-            {
+            const uint32_t e = g_main_ht->cpu.esp, call = fnv_main_host_call();
+            const bool inside = e >= g_main_ht->stack_lo && e < g_main_ht->stack_hi;
+            ret = inside ? M32(e) : 0;
+            esp = e;
+            if (inside && call)
+                where = fnv_host_name(fnv_host_base() + 16u * (call - 1));
+            else if (inside)
                 where = "the game's own code (no platform call)";
-                ret = e >= g_main_ht->stack_lo && e < g_main_ht->stack_hi ? M32(e) : 0;
-                esp = e;
-            }
         }
     }
 }
@@ -1068,7 +1061,14 @@ uint32_t fnv_galloc(uint32_t size, bool zero)
         fnv_evict_hook(size);                        // the PAL drops what it can rebuild (texture CPU copies)
         p = gheap_alloc(size ? size : 1, zero);
     }
-    if (!p) logf("[posix] guest allocation of %u bytes failed\n", size);
+    // A failing allocation under pressure is usually asked for again in a loop: logging every one of them wrote 20 MB
+    // to the card in a few seconds and made the stall far worse than the shortage itself.
+    if (!p)
+    {
+        static std::atomic<uint32_t> n{0};
+        const uint32_t i = n.fetch_add(1, std::memory_order_relaxed);
+        if (i < 32 || i % 100000 == 0) logf("[posix] guest allocation of %u bytes failed (%u so far)\n", size, i + 1);
+    }
     return p;
 }
 void fnv_gfree(uint32_t p) { gheap_free(p); }

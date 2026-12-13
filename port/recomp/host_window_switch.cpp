@@ -310,10 +310,11 @@ void load_settings()
     bool mem_guard = false;                          // the allocator's use-after-free detector (debug only, costs CPU)
     int fps_limit = 0;                               // present rate cap (0 = off)
     std::string aa = "fxaa";                         // antialiasing of the picture: off | fxaa | fxaa+
+    bool skip_intro = true;                          // start at the main menu instead of playing the intro movie
     g_settings = {{"show_fps", "0"},  {"profile", "0"},    {"graphics", "medium"},
                   {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "all"},
                   {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}, {"fps_limit", "0"},
-                  {"aa", "fxaa"}};
+                  {"aa", "fxaa"}, {"intro", "1"}};
     bool stats = false;                              // the stats panel (frame time, GPU, heaps) over the game
     std::set<std::string> seen;                     // the options the file has
     if (FILE* f = fopen(path.c_str(), "r"))
@@ -337,6 +338,7 @@ void load_settings()
             if (!strcmp(key, "mem_guard")) mem_guard = v != 0;  // the allocator's detector
             if (!strcmp(key, "fps_limit")) fps_limit = v;
             if (!strcmp(key, "aa")) aa = val;                  // off | fxaa | fxaa+ (FXAA with sharpening)
+            if (!strcmp(key, "intro")) skip_intro = v != 0;     // 0 plays the intro movie, 1 goes straight to the menu
             seen.insert(key);
         }
         fclose(f);
@@ -376,6 +378,8 @@ void load_settings()
                     "#   rate the console offers.\ncpu_mhz=1020\n"},
         {"gpu_mhz", "# gpu_mhz: the GPU rate. 0 = the mode's own maximum (384 MHz handheld, 768 docked), which is what\n"
                     "#   the port uses by default; pin a lower value to trade frames for battery.\ngpu_mhz=0\n"},
+        {"intro", "# intro: 1 starts at the main menu (the game's intro movie is skipped), 0 plays it. Also in the\n"
+                  "#   in-game menu; it applies at the next start.\nintro=1\n"},
         {"aa", "# aa: antialiasing of the finished picture. The game's own Direct3D 9 settings have none, so its edges are\n"
                "#   hard. fxaa (default) smooths them with one cheap pass; fxaa+ adds a light unsharp mask to give back the\n"
                "#   detail the filter blurs; off leaves the picture untouched. Also in the in-game menu.\naa=fxaa\n"},
@@ -428,14 +432,17 @@ void load_settings()
         "bUseThreadedParticleSystem:General=1;bUseThreadedTempEffects:General=1";
     std::string ini = graphics == "low" ? kLow : graphics == "medium" ? kMedium : graphics == "ultra" ? kUltra : "";
     if (threads) ini += std::string(ini.empty() ? "" : ";") + kThreads;
+    // the intro movie: the game reads SIntroSequence when it starts and plays that .bik before the main menu; empty
+    // means none. It is also the first thing that takes a few seconds (a DirectShow graph and a 3 s stall).
+    if (skip_intro) ini += std::string(ini.empty() ? "" : ";") + "SIntroSequence:General=";
     if (!ini.empty()) setenv("FNV_INI", ini.c_str(), 1);
     setenv("FNV_FRAMES_AHEAD", std::to_string(frames_ahead).c_str(), 1);
     setenv("FNV_BARRIER", barriers.c_str(), 1);     // renderer_vk.cpp reads this (fine_barriers())
     setenv("FNV_LAYOUTS", layouts.c_str(), 1);       // renderer_vk.cpp reads this (optimal_layouts())
     setenv("FNV_CRASH_LOG", crash == "off" ? "0" : "1", 1);   // renderer_vk.cpp reads this (crash_log())
     char m[224];
-    snprintf(m, sizeof m, "[switch] settings: show_fps=%d profile=%d graphics=%s threads=%d frames_ahead=%d barriers=%s layouts=%s crash_log=%s\n",
-             show_fps ? 1 : 0, profile ? 1 : 0, graphics.c_str(), threads ? 1 : 0, frames_ahead, barriers.c_str(), layouts.c_str(), crash.c_str());
+    snprintf(m, sizeof m, "[switch] settings: show_fps=%d profile=%d graphics=%s threads=%d frames_ahead=%d barriers=%s layouts=%s crash_log=%s aa=%s intro=%d\n",
+             show_fps ? 1 : 0, profile ? 1 : 0, graphics.c_str(), threads ? 1 : 0, frames_ahead, barriers.c_str(), layouts.c_str(), crash.c_str(), aa.c_str(), skip_intro ? 1 : 0);
     fnv_host_log(m);
 #if defined(FNV_TSO_BUILD) && FNV_TSO_BUILD
     fnv_host_log("[switch] x86 store order: on (the game's stores are release stores)\n");

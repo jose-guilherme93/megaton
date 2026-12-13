@@ -112,9 +112,10 @@ std::vector<uint32_t> g_px((size_t)kW * kH, kBg);
 std::vector<uint32_t> g_stats_px((size_t)kStatsW * kStatsH, kBg);
 MegatonHost g_host{};
 
-enum Item { kResume, kFps, kStats, kLimit, kAA, kGraphics, kScreenshot, kTelemetry, kQuit, kCount };
+enum Item { kResume, kFps, kStats, kLimit, kAA, kIntro, kGraphics, kScreenshot, kTelemetry, kQuit, kCount };
 const char* const kLabels[kCount] = {"RESUME GAME", "FPS COUNTER", "STATS OVERLAY",  "FRAME LIMIT", "ANTIALIASING",
-                                     "GRAPHICS PRESET", "TAKE SCREENSHOT", "SAVE TELEMETRY", "QUIT TO HOME MENU"};
+                                     "SKIP INTRO",  "GRAPHICS PRESET", "TAKE SCREENSHOT", "SAVE TELEMETRY",
+                                     "QUIT TO HOME MENU"};
 
 std::string setting(const char* key)
 {
@@ -147,6 +148,7 @@ std::string value_of(int item)
         if (v == "fxaa+") return "FXAA + SHARP";
         return "FXAA";
     }
+    if (item == kIntro) return setting("intro") == "0" ? "OFF" : "ON";
     if (item == kGraphics)
     {
         std::string g = upper(setting("graphics"));
@@ -197,6 +199,12 @@ void cycle(int dir)
         set_setting("aa", next);
         status(!strcmp(next, "off") ? "antialiasing off" : !strcmp(next, "fxaa") ? "FXAA on" : "FXAA + sharpening on");
     }
+    else if (g_sel == kIntro)
+    {
+        const bool on = setting("intro") != "0";
+        set_setting("intro", on ? "0" : "1");
+        status(on ? "intro movie will play (next start)" : "intro movie skipped (next start)");
+    }
     else if (g_sel == kGraphics && dir != 0)
     {
         const char* g = next_graphics();
@@ -215,6 +223,7 @@ void do_action()
         case kStats:
         case kLimit:
         case kAA:
+        case kIntro:
         case kGraphics: cycle(1); break;
         case kScreenshot:
             if (g_host.screenshot) g_host.screenshot();

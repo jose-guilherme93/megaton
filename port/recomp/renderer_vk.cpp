@@ -215,10 +215,28 @@ bool gpu_alloc(const VkMemoryRequirements& mr, VkMemoryPropertyFlags want, bool 
     for (int bi : pool)
         if (block_take(g_blocks[bi], mr.size, align, &out->off))
         { out->mem = g_blocks[bi].mem; out->size = mr.size; out->block = bi; return true; }
-    ai.allocationSize = kBlock;
-    MemBlock nb{VK_NULL_HANDLE, kBlock, {}};
-    if (vkAllocateMemory(g_dev, &ai, nullptr, &nb.mem) != VK_SUCCESS) return false;
-    nb.free[0] = kBlock;
+    // A 64 MB block is the right unit while there is room, but near the end of the process budget (the death and menu
+    // loads get close) failing to get 64 MB must not lose a 4 MB texture: the game answers a failed texture creation by
+    // retrying, and each retry leaked blocks until the guest heap was full. Step down to the smallest block that fits.
+    static const VkDeviceSize kSteps[] = {64ull << 20, 32ull << 20, 16ull << 20, 8ull << 20, 4ull << 20, 2ull << 20, 1ull << 20};
+    MemBlock nb;
+    VkDeviceSize block = 0;
+    for (VkDeviceSize step : kSteps)
+    {
+        if (step < mr.size) continue;
+        ai.allocationSize = step;
+        if (vkAllocateMemory(g_dev, &ai, nullptr, &nb.mem) == VK_SUCCESS) { block = step; break; }
+    }
+    if (!block)
+    {
+        ai.allocationSize = (mr.size + (1u << 20) - 1) & ~((VkDeviceSize)1u << 20 - 1);   // the request itself
+        if (ai.allocationSize < mr.size) ai.allocationSize = mr.size;
+        if (vkAllocateMemory(g_dev, &ai, nullptr, &nb.mem) != VK_SUCCESS) return false;
+        block = ai.allocationSize;
+    }
+    nb.size = block;
+    nb.free.clear();
+    nb.free[0] = block;
     g_blocks.push_back(std::move(nb));
     int bi = (int)g_blocks.size() - 1;
     pool.push_back(bi);
@@ -2277,7 +2295,8 @@ bool aa_ready()
 bool aa_draw(VkImage sw, uint32_t idx, Tex* t, VkImageLayout src_layout, int32_t ox, int32_t oy, int32_t ow, int32_t oh,
              int mode)
 {
-    if (!aa_ready() || idx >= g_swap_views.size() || !g_swap_views[idx]) return false;
+    if (!aa_ready()) { warn_once("antialiasing: the pass is not available, plain blit"); return false; }
+    if (idx >= g_swap_views.size() || !g_swap_views[idx]) { warn_once("antialiasing: no view for this swapchain image"); return false; }
     image_barrier(sw, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0,
                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
@@ -2313,6 +2332,11 @@ bool aa_draw(VkImage sw, uint32_t idx, Tex* t, VkImageLayout src_layout, int32_t
     vkCmdPushConstants(g_cmd, g_aa_pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
     vkCmdDraw(g_cmd, 3, 1, 0, 0);
     vkCmdEndRendering(g_cmd);
+    {
+        static std::atomic<int> once{0};
+        if (once.fetch_add(1) == 0)
+            rlog("[vk] antialiasing: filtering %ux%u into %dx%d\n", t->w, t->h, ow, oh);
+    }
     image_barrier(sw, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -2598,8 +2622,12 @@ void present()
              (unsigned long long)g_stats.passes, (unsigned long long)g_stats.copies, (unsigned long long)g_stats.pipelines,
              (unsigned long long)g_stats.shaders, (unsigned long long)g_stats.variants);
     if (n % 600 == 0 || n == 1)
-        rlog("[vk] memory: %zu blocks of %llu MB, %u dedicated allocations\n", g_blocks.size(),
-             (unsigned long long)(kBlock >> 20), g_dedicated_count);
+    {
+        VkDeviceSize total = 0;
+        for (const MemBlock& b : g_blocks) total += b.size;
+        rlog("[vk] memory: %zu blocks, %llu MB of device memory, %u dedicated allocations\n", g_blocks.size(),
+             (unsigned long long)(total >> 20), g_dedicated_count);
+    }
     g_fi = (g_fi + 1) % kFrames;
     const double tf = perf_now();
     VKC(vkWaitForFences(g_dev, 1, &F().fence, VK_TRUE, UINT64_MAX));
