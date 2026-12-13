@@ -2125,10 +2125,11 @@ void hud_set(bool on) { g_hud_on = on; }
 // ---- the in-game menu (megaton_ui.cpp): an opaque 960x540 screen drawn over the game's picture ----------------------
 std::mutex g_snap_mx;
 std::string g_snap_path;
-VkImage g_menu_img = VK_NULL_HANDLE;
-GpuMem g_menu_mem;
-uint32_t g_menu_w = 0, g_menu_h = 0;
-uint64_t g_menu_ver = 0;
+// Two overlay surfaces (the full-screen menu and the small stats panel): switching between them must not destroy an
+// image the GPU may still be reading, so each has its own image and an old one is retired through the deferred queue.
+struct Overlay { VkImage img = VK_NULL_HANDLE; GpuMem mem; uint32_t w = 0, h = 0; uint64_t ver = 0; };
+Overlay g_ov[2];
+std::atomic<int> g_fps_limit{0};
 double g_menu_t0 = perf_now();
 uint32_t g_menu_frames = 0, g_menu_fps = 0;
 
@@ -2165,9 +2166,15 @@ void menu_blit(VkImage sw)
     const uint8_t* px = megaton_frame(&w, &h, &ver, &full);
     if (!px) return;
     g_overlay_panel = !full;
-    if (!g_menu_img || g_menu_w != w || g_menu_h != h)
+    Overlay& ov = g_ov[full ? 0 : 1];
+    if (!ov.img || ov.w != w || ov.h != h)
     {
-        if (g_menu_img) vkDestroyImage(g_dev, g_menu_img, nullptr);
+        if (ov.img)
+        {
+            Deferred d; d.img = ov.img; d.mem = ov.mem;
+            F().dead.push_back(d);
+            ov.img = VK_NULL_HANDLE;
+        }
         VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         ii.imageType = VK_IMAGE_TYPE_2D;
         ii.format = VK_FORMAT_B8G8R8A8_UNORM;
@@ -2177,24 +2184,24 @@ void menu_blit(VkImage sw)
         ii.samples = VK_SAMPLE_COUNT_1_BIT;
         ii.tiling = VK_IMAGE_TILING_OPTIMAL;
         ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-        if (vkCreateImage(g_dev, &ii, nullptr, &g_menu_img) != VK_SUCCESS) { g_menu_img = VK_NULL_HANDLE; return; }
+        if (vkCreateImage(g_dev, &ii, nullptr, &ov.img) != VK_SUCCESS) { ov.img = VK_NULL_HANDLE; return; }
         VkMemoryRequirements mr;
-        vkGetImageMemoryRequirements(g_dev, g_menu_img, &mr);
-        if (!gpu_alloc(mr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, true, &g_menu_mem))
+        vkGetImageMemoryRequirements(g_dev, ov.img, &mr);
+        if (!gpu_alloc(mr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, true, &ov.mem))
         {
-            vkDestroyImage(g_dev, g_menu_img, nullptr);
-            g_menu_img = VK_NULL_HANDLE;
+            vkDestroyImage(g_dev, ov.img, nullptr);
+            ov.img = VK_NULL_HANDLE;
             return;
         }
-        VKC(vkBindImageMemory(g_dev, g_menu_img, g_menu_mem.mem, g_menu_mem.off));
-        to_general(g_menu_img, VK_IMAGE_ASPECT_COLOR_BIT);
-        g_menu_w = w;
-        g_menu_h = h;
-        g_menu_ver = 0;
+        VKC(vkBindImageMemory(g_dev, ov.img, ov.mem.mem, ov.mem.off));
+        to_general(ov.img, VK_IMAGE_ASPECT_COLOR_BIT);
+        ov.w = w;
+        ov.h = h;
+        ov.ver = 0;
     }
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT,
                        VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
-    if (ver != g_menu_ver)
+    if (ver != ov.ver)
     {
         const uint32_t bytes = w * h * 4;
         const uint32_t off = arena_put(&Frame::staging, &Frame::stg_used, kStagingArena, px, bytes, 16);
@@ -2204,8 +2211,8 @@ void menu_blit(VkImage sw)
         c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         c.imageExtent = {w, h, 1};
         vkCmdPipelineBarrier(g_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
-        vkCmdCopyBufferToImage(g_cmd, F().staging.buf, g_menu_img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
-        g_menu_ver = ver;
+        vkCmdCopyBufferToImage(g_cmd, F().staging.buf, ov.img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        ov.ver = ver;
     }
     VkImageBlit b{};
     b.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -2215,7 +2222,7 @@ void menu_blit(VkImage sw)
     b.dstOffsets[1] = full ? VkOffset3D{(int32_t)g_swap_extent.width, (int32_t)g_swap_extent.height, 1}
                            : VkOffset3D{8 + (int32_t)w, 8 + (int32_t)h, 1};
     vkCmdPipelineBarrier(g_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
-    vkCmdBlitImage(g_cmd, g_menu_img, VK_IMAGE_LAYOUT_GENERAL, sw, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+    vkCmdBlitImage(g_cmd, ov.img, VK_IMAGE_LAYOUT_GENERAL, sw, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
 }
 
 void screenshot_request(const char* path)
@@ -2226,6 +2233,15 @@ void screenshot_request(const char* path)
 
 void present()
 {
+    // frame limiter (megaton.ini fps_limit): the game runs ahead otherwise, and a steady 30 is smoother than 25-45
+    const int lim = g_fps_limit.load(std::memory_order_relaxed);
+    if (lim > 0)
+    {
+        static double last = 0;
+        const double t = perf_now(), frame = 1.0 / lim;
+        if (last && t - last < frame) usleep((useconds_t)((frame - (t - last)) * 1e6));
+        last = perf_now();
+    }
     if (want_snap(g_present_count + 1)) snap(g_present_count + 1);
     {
         std::string p;
@@ -2691,6 +2707,7 @@ void rvk_run()
 
 void rvk_show_fps(bool on) { hud_set(on); }
 void rvk_screenshot(const char* path) { screenshot_request(path); }
+void rvk_set_fps_limit(int fps) { g_fps_limit = fps; }
 
 // a movie frame (B G R x, w * h * 4 bytes) to draw over the game's picture until the next one; null ends the movie
 void rvk_movie_frame(const uint8_t* bgrx, uint32_t w, uint32_t h)

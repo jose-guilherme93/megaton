@@ -197,6 +197,7 @@ void settings_set(const char* key, const char* value)
         fclose(f);
     }
     if (!strcmp(key, "show_fps")) rvk_show_fps(atoi(value) != 0);
+    if (!strcmp(key, "fps_limit")) rvk_set_fps_limit(atoi(value));
 }
 
 std::string stamp()
@@ -305,9 +306,10 @@ void load_settings()
     std::string layouts = "general";                // image layouts: general (safe) | optimal (compressed)
     std::string crash = "on";                        // crash logging: flush the log every frame so a crash keeps its tail
     bool mem_guard = false;                          // the allocator's use-after-free detector (debug only, costs CPU)
+    int fps_limit = 0;                               // present rate cap (0 = off)
     g_settings = {{"show_fps", "0"},  {"profile", "0"},    {"graphics", "medium"},
                   {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "all"},
-                  {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}};
+                  {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}, {"fps_limit", "0"}};
     bool stats = false;                              // the stats panel (frame time, GPU, heaps) over the game
     std::set<std::string> seen;                     // the options the file has
     if (FILE* f = fopen(path.c_str(), "r"))
@@ -329,6 +331,7 @@ void load_settings()
             if (!strcmp(key, "crash_log")) crash = val;        // on | off (flush the log every frame)
             if (!strcmp(key, "stats")) stats = v != 0;          // the stats panel
             if (!strcmp(key, "mem_guard")) mem_guard = v != 0;  // the allocator's detector
+            if (!strcmp(key, "fps_limit")) fps_limit = v;
             seen.insert(key);
         }
         fclose(f);
@@ -356,6 +359,8 @@ void load_settings()
         {"crash_log", "# crash_log: on (default) flushes megaton.log to the card every frame, so if the game crashes the log\n"
                       "#   keeps the final moments (and any GPU-fault detail) instead of losing the last second. off keeps\n"
                       "#   the once-a-second flush (a few fewer card writes); turn off only once crashes are sorted.\ncrash_log=on\n"},
+        {"fps_limit", "# fps_limit: 0, 30 or 60. Caps the frame rate; a steady 30 looks smoother than the 25-45 the game\n"
+                      "#   swings through in heavy cells, and it saves battery. Also in the in-game menu.\nfps_limit=0\n"},
         {"mem_guard", "# mem_guard: 1 turns on the allocator's use-after-free detector (fills freed blocks with a trap and\n"
                       "#   keeps a 32 MB quarantine, and records the allocation site of every block: useful for diagnostics,\n"
                       "#   several percent of the CPU). 0 (default) is a plain heap.\nmem_guard=0\n"},

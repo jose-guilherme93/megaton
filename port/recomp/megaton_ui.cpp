@@ -112,8 +112,8 @@ std::vector<uint32_t> g_px((size_t)kW * kH, kBg);
 std::vector<uint32_t> g_stats_px((size_t)kStatsW * kStatsH, kBg);
 MegatonHost g_host{};
 
-enum Item { kResume, kFps, kStats, kGraphics, kScreenshot, kTelemetry, kQuit, kCount };
-const char* const kLabels[kCount] = {"RESUME GAME", "FPS COUNTER", "STATS OVERLAY", "GRAPHICS PRESET",
+enum Item { kResume, kFps, kStats, kLimit, kGraphics, kScreenshot, kTelemetry, kQuit, kCount };
+const char* const kLabels[kCount] = {"RESUME GAME", "FPS COUNTER", "STATS OVERLAY", "FRAME LIMIT", "GRAPHICS PRESET",
                                      "TAKE SCREENSHOT", "SAVE TELEMETRY", "QUIT TO HOME MENU"};
 
 std::string setting(const char* key)
@@ -135,6 +135,11 @@ std::string value_of(int item)
 {
     if (item == kFps) return setting("show_fps") == "0" ? "OFF" : "ON";
     if (item == kStats) return setting("stats") == "1" ? "ON" : "OFF";
+    if (item == kLimit)
+    {
+        const std::string v = setting("fps_limit");
+        return v.empty() || v == "0" ? "OFF" : v;
+    }
     if (item == kGraphics)
     {
         std::string g = upper(setting("graphics"));
@@ -163,6 +168,13 @@ void cycle(int dir)
         set_setting("show_fps", on ? "0" : "1");
         status(on ? "fps counter off" : "fps counter on");
     }
+    else if (g_sel == kLimit)
+    {
+        const std::string cur = setting("fps_limit");
+        const char* next = (cur.empty() || cur == "0") ? "30" : cur == "30" ? "60" : "0";
+        set_setting("fps_limit", next);
+        status(!strcmp(next, "0") ? "frame limit off" : std::string("frame limit ") + next + " fps");
+    }
     else if (g_sel == kStats)
     {
         const bool on = setting("stats") == "1";
@@ -187,6 +199,7 @@ void do_action()
         case kResume: g_open = false; g_dirty = true; break;
         case kFps:
         case kStats:
+        case kLimit:
         case kGraphics: cycle(1); break;
         case kScreenshot:
             if (g_host.screenshot) g_host.screenshot();
@@ -227,11 +240,11 @@ void draw()
 
     for (int i = 0; i < kCount; ++i)
     {
-        const int y = 128 + i * 44;
+        const int y = 126 + i * 38;
         if (i == g_sel)
         {
-            fill_rect(px, (int)kW, (int)kH, 28, y - 12, (int)kW - 56, 44, kSel);
-            fill_rect(px, (int)kW, (int)kH, 28, y - 12, 6, 44, kAmber);
+            fill_rect(px, (int)kW, (int)kH, 28, y - 9, (int)kW - 56, 34, kSel);
+            fill_rect(px, (int)kW, (int)kH, 28, y - 9, 6, 34, kAmber);
         }
         draw_text(px, (int)kW, (int)kH, 56, y, 2, i == g_sel ? kText : kText, kLabels[i]);
         const std::string v = value_of(i);
