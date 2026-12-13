@@ -12,7 +12,7 @@ script puts it in place, and after that everything is automatic.
 
 ## Download and install
 
-1. **Install the app:** take `fo3.nsp` from the [latest release](../../releases/latest) and install it with DBI, Goldleaf
+1. **Install the app:** take `fo3.nsp` from the [latest release](https://github.com/jose-guilherme93/megaton/releases/latest) and install it with DBI, Goldleaf
    or any NSP installer (Atmosphère with sigpatches). Title ID `0100000000ff3000`.
 2. **Put your game files on the SD card:** you need a Fallout 3 GOTY install (Steam or GOG) patched to **1.7.0.3** in place (the
    Fallout Anniversary Patcher rewrites `Fallout3.exe`; if your patched file is somewhere else, pass `EXE=`). Then:
@@ -50,7 +50,7 @@ What works today, tested on hardware:
 | Controller and menu navigation | ✅ buttons, sticks and triggers; the options menu responds |
 | Rendering | ✅ D3D9 → Vulkan: shaders translated with vkd3d-shader, textures, movies |
 | Game data | ✅ all six retail archives plus the DLC ones open and decode entries correctly |
-| In-game menu | ✅ L + R + D-pad up (settings, screenshot, telemetry, exit) |
+| In-game menu | ✅ in this build: settings, screenshot, telemetry, exit (L + R + D-pad up) |
 | New game / loading a save | ⏳ the crash seen here was traced to **truncated `.bsa` files on the SD card** and to a starved
 renderer heap; both are fixed, the run that confirms it is the next step |
 | Performance | ⏳ tuned for 60 Hz; frame-time work continues |
@@ -139,7 +139,7 @@ License: see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 ## Português (instalação rápida)
 
-1. Instale `fo3.nsp` da [última release](../../releases/latest) com o DBI (precisa de Atmosphère + sigpatches).
+1. Instale `fo3.nsp` da [última release](https://github.com/jose-guilherme93/megaton/releases/latest) com o DBI (precisa de Atmosphère + sigpatches).
 2. Copie **o seu** Fallout 3 GOTY 1.7.0.3 (patcheado com o Fallout Anniversary Patcher) para o cartão:
 
    ```sh
