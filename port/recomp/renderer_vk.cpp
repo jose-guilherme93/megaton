@@ -2546,16 +2546,21 @@ void present()
     if (lim > 0)
     {
         static double deadline = 0;
+        static int last_lim = 0;
         const double frame = 1.0 / lim;
-        const double t = perf_now();
-        if (deadline == 0) deadline = t;
+        double t = perf_now();
+        if (lim != last_lim) { last_lim = lim; deadline = 0; }
+        // If a heavy frame or load put the deadline more than one frame behind, resync to now. The old code only did
+        // this in an else-branch that was unreachable when late, so the deadline stayed in the past and every
+        // following frame ran with no sleep at all (up to 60 fps) until the backlog was paid off.
+        if (deadline == 0 || t > deadline + frame) deadline = t;
         deadline += frame;
-        if (t < deadline - 0.0015)
+        while (deadline - t > 0.0015)
+        {
             usleep((useconds_t)((deadline - t - 0.001) * 1e6));
-        if (deadline - t < 0.004)
-            while (perf_now() < deadline) { /* spin the last millisecond: the present then lands on the right vblank */ }
-        else if (t > deadline + frame)
-            deadline = t;                          // fell a whole frame behind (a load, a compile): resync
+            t = perf_now();
+        }
+        while (perf_now() < deadline) { /* spin the last millisecond: the present then lands on the right vblank */ }
     }
     if (want_snap(g_present_count + 1)) snap(g_present_count + 1);
     {

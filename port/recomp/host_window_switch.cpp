@@ -435,7 +435,10 @@ void load_settings()
         "fSpecularLODStartFade:Display=500;fShadowLODStartFade:Display=200;fLightLODStartFade:Display=1000;"
         "fLODFadeOutMultActors:LOD=2.5;fLODFadeOutMultObjects:LOD=2.5;fLODFadeOutMultItems:LOD=3.5;"
         "fTreeLoadDistance:TerrainManager=25000;fBlockLoadDistanceLow:TerrainManager=50000;"
-        "fGrassStartFadeDistance:Grass=3000;bDoDepthOfField:Imagespace=0";
+        "fGrassStartFadeDistance:Grass=3000;bDoDepthOfField:Imagespace=0;bUseWaterDisplacements:Water=0";
+    // high: the game's own defaults, except water displacement (its simulated normal-map ripples produce the
+    // missing/white square and shifting mist over the water at Megaton on the D3D9 path)
+    static const char* const kHigh = "bUseWaterDisplacements:Water=0";
     // the game's Very High preset, without its multisampling (the renderer has none)
     static const char* const kUltra =
         "iMaxDecalsPerFrame:Display=10;iMaxAnisotropy:Display=15;iActorShadowCountInt:Display=6;"
@@ -452,7 +455,8 @@ void load_settings()
     static const char* const kThreads =
         "bUseThreadedAI:General=1;bUseThreadedMorpher:General=1;bUseThreadedBlood:General=1;"
         "bUseThreadedParticleSystem:General=1;bUseThreadedTempEffects:General=1";
-    std::string ini = graphics == "low" ? kLow : graphics == "medium" ? kMedium : graphics == "ultra" ? kUltra : "";
+    std::string ini = graphics == "low" ? kLow : graphics == "medium" ? kMedium : graphics == "high" ? kHigh
+                    : graphics == "ultra" ? kUltra : "";
     if (threads) ini += std::string(ini.empty() ? "" : ";") + kThreads;
     // the intro movie: the game reads SIntroSequence when it starts and plays that .bik before the main menu; empty
     // means none. It is also the first thing that takes a few seconds (a DirectShow graph and a 3 s stall).
