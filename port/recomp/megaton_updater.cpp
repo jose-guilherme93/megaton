@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +16,7 @@
 #include <string>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 
 #include "pal.h"
@@ -38,29 +40,45 @@ std::string g_url;
 std::atomic<bool> g_busy{false};
 bool g_net_init = false;
 
+void ulog(const char* fmt, ...)
+{
+    char body[220];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(body, sizeof body, fmt, ap);
+    va_end(ap);
+    char line[240];
+    snprintf(line, sizeof line, "[update] %s\n", body);
+    fnv_host_log(line);
+}
+
+// Never does file I/O while g_mx is held: the renderer copies the snapshot every frame, and a log write to the SD card
+// under the lock showed up as a stalled frame.
 void set_info(int state, int progress, const char* latest, const char* message)
 {
-    std::lock_guard<std::mutex> lk(g_mx);
-    g_info.state = state;
-    g_info.progress = progress;
-    if (latest)
+    char logmsg[200] = {};
     {
-        snprintf(g_info.latest, sizeof g_info.latest, "%s", latest);
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_info.state = state;
+        g_info.progress = progress;
+        if (latest) snprintf(g_info.latest, sizeof g_info.latest, "%s", latest);
+        if (message)
+        {
+            snprintf(g_info.message, sizeof g_info.message, "%s", message);
+            snprintf(logmsg, sizeof logmsg, "%s", message);
+        }
     }
-    if (message)
-    {
-        snprintf(g_info.message, sizeof g_info.message, "%s", message);
-        fnv_host_log("[update] ");
-        fnv_host_log(message);
-        fnv_host_log("\n");
-    }
+    if (logmsg[0]) ulog("%s", logmsg);
 }
 
 void set_progress(int state, int progress)
 {
     std::lock_guard<std::mutex> lk(g_mx);
-    g_info.state = state;
-    g_info.progress = progress;
+    if (g_info.state != state || g_info.progress != progress)
+    {
+        g_info.state = state;
+        g_info.progress = progress;
+    }
 }
 
 // ---- version comparison ----------------------------------------------------------------------------------------------
@@ -192,23 +210,76 @@ size_t write_to_string(char* ptr, size_t size, size_t nmemb, void* userdata)
 void ensure_network()
 {
     if (g_net_init) return;
-    g_net_init = true;
     const Result r = socketInitializeDefault();
-    fnv_host_log(R_SUCCEEDED(r) ? "[update] sockets ready\n" : "[update] socketInitializeDefault failed\n");
+    if (R_SUCCEEDED(r))
+    {
+        g_net_init = true;
+        ulog("sockets ready");
+    }
+    else
+    {
+        ulog("socketInitializeDefault failed: %#x", r);
+    }
+}
+
+// Is the console actually online? Wi-Fi can still be associating when the game boots; wait a little on the boot check,
+// and report a clear message instead of a confusing DNS failure when the console is offline.
+bool wait_online(int wait_ms)
+{
+    if (R_FAILED(nifmInitialize(NifmServiceType_User)))
+    {
+        ulog("nifmInitialize failed");
+        return false;
+    }
+    bool online = false;
+    const int steps = wait_ms > 0 ? wait_ms / 250 + 1 : 1;
+    Result last = 0;
+    NifmInternetConnectionStatus st = NifmInternetConnectionStatus_ConnectingUnknown1;
+    NifmInternetConnectionType type = NifmInternetConnectionType_WiFi;
+    u32 strength = 0;
+    for (int i = 0; i < steps; ++i)
+    {
+        last = nifmGetInternetConnectionStatus(&type, &strength, &st);
+        if (R_SUCCEEDED(last) && st == NifmInternetConnectionStatus_Connected)
+        {
+            online = true;
+            break;
+        }
+        if (i + 1 < steps) usleep(250000);
+    }
+    nifmExit();
+    if (online)
+    {
+        ulog("internet connected (%s, signal %u)", type == NifmInternetConnectionType_Ethernet ? "ethernet" : "wi-fi",
+             (unsigned)strength);
+    }
+    else
+    {
+        ulog("console is offline: nifm status %#x (%d)", last, (int)st);
+    }
+    return online;
 }
 
 // ---- check for a new release -----------------------------------------------------------------------------------------
-void do_check()
+void do_check(int wait_ms)
 {
-    fnv_host_log("[update] checking latest release\n");
+    struct BusyGuard
+    {
+        ~BusyGuard() { g_busy.store(false); }
+    } busy_guard;
+    ulog("checking latest release");
     ensure_network();
+    if (!wait_online(wait_ms))
+    {
+        set_info(MEGATON_UPDATE_ERROR, 0, nullptr, "no internet connection (connect wi-fi and retry)");
+        return;
+    }
     std::string body, tag, url;
     uint64_t size = 0;
     CURL* c = curl_easy_init();
     if (!c)
     {
         set_info(MEGATON_UPDATE_ERROR, 0, nullptr, "update check failed: curl init");
-        g_busy = false;
         return;
     }
     struct curl_slist* headers = nullptr;
@@ -233,7 +304,6 @@ void do_check()
         char m[160];
         snprintf(m, sizeof m, "update check failed: %s (http %ld)", curl_easy_strerror(res), http);
         set_info(MEGATON_UPDATE_ERROR, 0, nullptr, m);
-        g_busy = false;
         return;
     }
     const std::string current = MEGATON_VERSION_TAG;
@@ -255,12 +325,11 @@ void do_check()
         snprintf(m, sizeof m, "up to date: %s (latest %s)", current.c_str(), tag.c_str());
         set_info(MEGATON_UPDATE_UP_TO_DATE, 100, tag.c_str(), m);
     }
-    g_busy = false;
 }
 
-void check_thread(void*)
+void check_thread(void* p)
 {
-    do_check();
+    do_check((int)(intptr_t)p);
 }
 
 // ---- NSP parsing and NCM install -------------------------------------------------------------------------------------
@@ -843,6 +912,10 @@ bool mkdir_p(const std::string& dir)
 
 void install_thread(void*)
 {
+    struct BusyGuard
+    {
+        ~BusyGuard() { g_busy.store(false); }
+    } busy_guard;
     // keep the console awake while downloading/installing (same trick the homebrew installers use)
     struct PlaybackGuard
     {
@@ -932,7 +1005,7 @@ void install_thread(void*)
         return;
     }
     set_progress(MEGATON_UPDATE_INSTALLING, 75);
-    fnv_host_log("[update] download complete; installing nsp\n");
+    ulog("download complete; installing nsp");
 
     std::string err;
     if (!install_nsp(final_path, err))
@@ -940,26 +1013,27 @@ void install_thread(void*)
         char m[160];
         snprintf(m, sizeof m, "install failed: %s", err.c_str());
         set_info(MEGATON_UPDATE_ERROR, 0, nullptr, m);
-        g_busy = false;
         return;
     }
     remove(final_path.c_str());
-    std::lock_guard<std::mutex> lk(g_mx);
-    g_info.progress = 100;
-    g_info.state = MEGATON_UPDATE_DONE;
-    snprintf(g_info.message, sizeof g_info.message, "update %s installed; restart to apply", tag.c_str());
-    g_busy = false;
-    fnv_host_log("[update] update installed; waiting for restart\n");
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_info.progress = 100;
+        g_info.state = MEGATON_UPDATE_DONE;
+        snprintf(g_info.latest, sizeof g_info.latest, "%s", tag.c_str());
+        snprintf(g_info.message, sizeof g_info.message, "update %s installed; restart to apply", tag.c_str());
+    }
+    ulog("update %s installed; waiting for restart", tag.c_str());
 }
 
-void start_check()
+void start_check(int wait_ms)
 {
     if (g_busy.exchange(true)) return;
     set_info(MEGATON_UPDATE_CHECKING, 0, nullptr, nullptr);
-    if (!fnv_host_spawn_stack(check_thread, nullptr, 1u << 20))
+    if (!fnv_host_spawn_stack(check_thread, (void*)(intptr_t)wait_ms, 1u << 20))
     {
         set_info(MEGATON_UPDATE_ERROR, 0, nullptr, "cannot start update check thread");
-        g_busy = false;
+        g_busy.store(false);
     }
 }
 
@@ -970,7 +1044,7 @@ void start_install()
     if (!fnv_host_spawn_stack(install_thread, nullptr, 2u << 20))
     {
         set_info(MEGATON_UPDATE_ERROR, 0, nullptr, "cannot start update thread");
-        g_busy = false;
+        g_busy.store(false);
     }
 }
 
@@ -1000,8 +1074,9 @@ void megaton_update_init(const char* game_dir)
         std::lock_guard<std::mutex> lk(g_mx);
         g_dir = game_dir ? game_dir : "";
     }
+    ensure_network();
     curl_global_init(CURL_GLOBAL_DEFAULT);
-    start_check();
+    start_check(6000);
 }
 
 void megaton_update_action()
@@ -1014,7 +1089,7 @@ void megaton_update_action()
     if (st == MEGATON_UPDATE_DONE) restart_system();
     else if (st == MEGATON_UPDATE_AVAILABLE) start_install();
     else if (st == MEGATON_UPDATE_IDLE || st == MEGATON_UPDATE_UP_TO_DATE || st == MEGATON_UPDATE_ERROR)
-        start_check();
+        start_check(0);
 }
 
 void megaton_update_get(MegatonUpdateInfo* out)

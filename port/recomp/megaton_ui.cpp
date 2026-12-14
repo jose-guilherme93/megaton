@@ -336,7 +336,9 @@ void draw()
             default:
                 bg = rgb(196, 72, 72);
                 fg = kText;
-                snprintf(text, sizeof text, "UPDATE FAILED - SELECT UPDATE NSP TO TRY AGAIN");
+                snprintf(text, sizeof text, "UPDATE FAILED: %s",
+                         g_update.message[0] ? g_update.message : "SELECT UPDATE NSP TO TRY AGAIN");
+                if (strlen(text) > 72) text[72] = 0;
                 break;
         }
         fill_rect(px, (int)kW, (int)kH, 28, 106, (int)kW - 56, 36, bg);

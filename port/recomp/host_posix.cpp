@@ -1486,7 +1486,7 @@ uintptr_t fnv_host_spawn_stack(void (*fn)(void*), void* arg, size_t stack)
     pthread_detach(th);                              // Switch threads are joined by reap_finished_threads so their
                                                      // malloc'd stacks can be freed
 #endif
-    return 0;
+    return 1;
 }
 void fnv_host_set_priority(uintptr_t, int) {}
 // A handle the PAL doesn't track (closed/stale) — Windows' WaitForSingleObject returns WAIT_FAILED (0xFFFFFFFF) for an

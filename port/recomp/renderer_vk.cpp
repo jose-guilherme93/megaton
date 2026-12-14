@@ -32,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -87,7 +88,9 @@ static bool crash_log()
 }
 // where the renderer thread's time goes, logged every 5 s: waiting for the game (an empty draw ring: the game's CPU
 // work is the limit), for a swapchain image (vsync), for the GPU (the GPU is the limit), and the rest (translating)
-struct Perf { double idle = 0, acquire = 0, gpu = 0, gpu_busy = 0; uint64_t frames = 0, gpu_frames = 0; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now(); } g_perf;
+struct Perf { double idle = 0, acquire = 0, gpu = 0, gpu_busy = 0; double last_frame = 0, max_frame = 0;
+              uint64_t frames = 0, gpu_frames = 0; uint32_t slow40 = 0, slow60 = 0;
+              std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now(); } g_perf;
 double perf_now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 double g_t_init = perf_now();                    // boot-relative times in the log
 std::mutex g_warn_mx;
@@ -2538,10 +2541,22 @@ void screenshot_request(const char* path)
 
 void present()
 {
+    // Frame-time histogram for the perf log: max frame and how many ran past 40 / 60 ms in this 5 s window.
+    {
+        const double tp = perf_now();
+        if (g_perf.last_frame > 0)
+        {
+            const double dt = tp - g_perf.last_frame;
+            if (dt > g_perf.max_frame) g_perf.max_frame = dt;
+            if (dt > 0.040) ++g_perf.slow40;
+            if (dt > 0.060) ++g_perf.slow60;
+        }
+        g_perf.last_frame = tp;
+    }
     // frame limiter (megaton.ini fps_limit): the game runs ahead otherwise, and a steady 30 is smoother than 25-45
-    // The frame limit: an absolute deadline that advances by exactly one frame each time, slept most of the way and
-    // spun for the last millisecond. Sleeping the remainder and restarting the clock from there (what this used to do)
-    // drifts by the sleep's own granularity, which shows up as a frame that occasionally takes 45 ms instead of 33.
+    // The frame limit: an absolute deadline that advances by exactly one frame each time. The wait is done in short
+    // (<= 1 ms) sleeps plus a spin for the last ~1.5 ms: a single long usleep on the Switch can wake up well past
+    // its deadline, and with vsync that late wakeup costs a whole extra refresh (33 ms -> 50 ms, 30 fps -> 20 fps).
     const int lim = g_fps_limit.load(std::memory_order_relaxed);
     if (lim > 0)
     {
@@ -2550,17 +2565,26 @@ void present()
         const double frame = 1.0 / lim;
         double t = perf_now();
         if (lim != last_lim) { last_lim = lim; deadline = 0; }
-        // If a heavy frame or load put the deadline more than one frame behind, resync to now. The old code only did
-        // this in an else-branch that was unreachable when late, so the deadline stayed in the past and every
-        // following frame ran with no sleep at all (up to 60 fps) until the backlog was paid off.
+        // If a heavy frame or load put the deadline more than one frame behind, resync to now.
         if (deadline == 0 || t > deadline + frame) deadline = t;
         deadline += frame;
-        while (deadline - t > 0.0015)
+        for (;;)
         {
-            usleep((useconds_t)((deadline - t - 0.001) * 1e6));
             t = perf_now();
+            const double left = deadline - t;
+            if (left <= 0) break;
+            if (left > 0.002)
+            {
+                const double sl = left - 0.0015 < 0.001 ? left - 0.0015 : 0.001;
+                if (sl > 0.0002) usleep((useconds_t)(sl * 1e6));
+                else std::this_thread::yield();
+            }
+            else
+            {
+                while (perf_now() < deadline) { /* spin the last millisecond: the present then lands on the right vblank */ }
+                break;
+            }
         }
-        while (perf_now() < deadline) { /* spin the last millisecond: the present then lands on the right vblank */ }
     }
     if (want_snap(g_present_count + 1)) snap(g_present_count + 1);
     {
@@ -2692,11 +2716,13 @@ void present()
             present_wait_last = present_wait;
             rlog("[perf] %.1f fps; renderer waits for the game %.0f%%, for vsync %.0f%%, for the GPU %.0f%%, works %.0f%%; "
                  "game main thread sleeps %.0f%%, waits on other threads %.0f%%, in the platform layer %.0f%% (D3D9, files, sound; "
-                 "includes the sleeps and waits); game waits in Present %.0f%% (%u frames ahead); GPU busy %.2f ms a frame\n",
+                 "includes the sleeps and waits); game waits in Present %.0f%% (%u frames ahead); GPU busy %.2f ms a frame; "
+                 "frame max %.0f ms, %u over 40 ms, %u over 60 ms\n",
                  g_perf.frames / span, 100 * g_perf.idle / span, 100 * g_perf.acquire / span, 100 * g_perf.gpu / span,
                  100 * (span - g_perf.idle - g_perf.acquire - g_perf.gpu) / span, main_idle[0] / span / 1e4,
                  main_idle[1] / span / 1e4, fnv_host_call_ns_take() / span / 1e7, 100 * present_share,
-                 pal_frames_ahead(), g_perf.gpu_frames ? 1e3 * g_perf.gpu_busy / g_perf.gpu_frames : 0.0);
+                 pal_frames_ahead(), g_perf.gpu_frames ? 1e3 * g_perf.gpu_busy / g_perf.gpu_frames : 0.0,
+                 g_perf.max_frame * 1e3, (unsigned)g_perf.slow40, (unsigned)g_perf.slow60);
             g_perf = Perf{};
         }
     }

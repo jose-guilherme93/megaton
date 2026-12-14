@@ -17,6 +17,9 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <cctype>
+#include <new>
+#include <vector>
 
 #ifdef _WIN32
 #include <direct.h>
@@ -153,6 +156,41 @@ bool fs_interesting(const std::string& p)
     return ends(".bsa") || ends(".ini") || ends(".esm") || ends(".xml");
 }
 #endif
+// A .bsa is read by the game's archive streams in small sequential chunks (64 KB at a time), each one a synchronous
+// ReadFile on the game's thread; on the Switch's SD card a single read occasionally takes 40-200 ms and shows up as a
+// dropped frame. Keep a read-ahead window per open archive handle so one SD read serves several of those chunks.
+// Other files (INI, saves, music) go straight to stdio as before.
+struct PalFile
+{
+    FILE* f = nullptr;
+    bool cacheable = false;
+    std::mutex mx;
+    int64_t pos = 0, size = 0;
+    std::vector<unsigned char> cache;
+    int64_t cache_off = -1;
+    size_t cache_len = 0;
+};
+
+namespace {
+bool bsa_name(const std::string& s)
+{
+    if (s.size() < 4) return false;
+    const char* e = s.c_str() + s.size() - 4;
+    return e[0] == '.' && (e[1] | 0x20) == 'b' && (e[2] | 0x20) == 's' && (e[3] | 0x20) == 'a';
+}
+size_t readahead_bytes()
+{
+    static const size_t v = [] {
+        const char* e = getenv("FNV_BSA_READAHEAD_KB");
+        int kb = e && *e ? atoi(e) : 512;
+        if (kb < 0) kb = 0;
+        if (kb > 4096) kb = 4096;
+        return (size_t)kb * 1024;
+    }();
+    return v;
+}
+} // namespace
+
 PalFile* pal_fs_open(const char* path, const char* mode)
 {
     if (strpbrk(mode, "wa+")) ++g_changes;
@@ -180,14 +218,101 @@ PalFile* pal_fs_open(const char* path, const char* mode)
         fs_trace(mode, path, extra);
     }
 #endif
-    return (PalFile*)f;
+    if (!f) return nullptr;
+    PalFile* pf = new (std::nothrow) PalFile;
+    if (!pf) { fclose(f); return nullptr; }
+    pf->f = f;
+    if (!strcmp(mode, "rb") && bsa_name(real) && readahead_bytes() >= 4096)
+    {
+        if (fseeko(f, 0, SEEK_END) == 0)
+        {
+            const int64_t sz = (int64_t)ftello(f);
+            fseeko(f, 0, SEEK_SET);
+            if (sz >= 0) { pf->size = sz; pf->pos = 0; pf->cacheable = true; }
+        }
+    }
+    return pf;
 }
-size_t pal_fs_read(void* buf, size_t n, PalFile* f) { return fread(buf, 1, n, (FILE*)f); }
-size_t pal_fs_write(const void* buf, size_t n, PalFile* f) { ++g_changes; return fwrite(buf, 1, n, (FILE*)f); }
-int pal_fs_seek(PalFile* f, int64_t off, int whence) { return fseeko((FILE*)f, off, whence); }
-int64_t pal_fs_tell(PalFile* f) { return ftello((FILE*)f); }
-void pal_fs_flush(PalFile* f) { fflush((FILE*)f); }
-void pal_fs_close(PalFile* f) { fclose((FILE*)f); }
+size_t pal_fs_read(void* buf, size_t n, PalFile* p)
+{
+    std::lock_guard<std::mutex> lk(p->mx);
+    if (!p->cacheable) return fread(buf, 1, n, p->f);
+    if (n == 0 || p->pos < 0 || p->pos >= p->size) return 0;
+    unsigned char* out = (unsigned char*)buf;
+    const size_t chunk_cap = readahead_bytes();
+    size_t done = 0;
+    while (done < n && p->pos < p->size)
+    {
+        if (p->cache_off >= 0 && p->pos >= p->cache_off && p->pos < p->cache_off + (int64_t)p->cache_len)
+        {
+            const size_t at = (size_t)(p->pos - p->cache_off);
+            size_t take = n - done;
+            const size_t avail = p->cache_len - at;
+            if (take > avail) take = avail;
+            memcpy(out + done, p->cache.data() + at, take);
+            p->pos += (int64_t)take;
+            done += take;
+            continue;
+        }
+        const size_t want = n - done;
+        if (want >= chunk_cap)
+        {
+            if (fseeko(p->f, (off_t)p->pos, SEEK_SET) != 0) break;
+            const size_t got = fread(out + done, 1, want, p->f);
+            if (!got) break;
+            p->pos += (int64_t)got;
+            done += got;
+            p->cache_off = -1;
+            p->cache_len = 0;
+            continue;
+        }
+        if (p->cache.size() < chunk_cap) p->cache.resize(chunk_cap);
+        if (fseeko(p->f, (off_t)p->pos, SEEK_SET) != 0) break;
+        const size_t got = fread(p->cache.data(), 1, p->cache.size(), p->f);
+        if (!got) { p->cache_off = -1; p->cache_len = 0; break; }
+        p->cache_off = p->pos;
+        p->cache_len = got;
+    }
+    return done;
+}
+size_t pal_fs_write(const void* buf, size_t n, PalFile* p)
+{
+    std::lock_guard<std::mutex> lk(p->mx);
+    ++g_changes;
+    if (!p->cacheable) return fwrite(buf, 1, n, p->f);
+    if (fseeko(p->f, (off_t)p->pos, SEEK_SET) != 0) return 0;
+    const size_t got = fwrite(buf, 1, n, p->f);
+    p->pos += (int64_t)got;
+    if (p->pos > p->size) p->size = p->pos;
+    p->cache_off = -1;
+    p->cache_len = 0;
+    return got;
+}
+int pal_fs_seek(PalFile* p, int64_t off, int whence)
+{
+    std::lock_guard<std::mutex> lk(p->mx);
+    if (!p->cacheable) return fseeko(p->f, off, whence);
+    const int64_t base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? p->pos : p->size;
+    const int64_t np = base + off;
+    if (np < 0) return -1;
+    p->pos = np;
+    return 0;
+}
+int64_t pal_fs_tell(PalFile* p)
+{
+    std::lock_guard<std::mutex> lk(p->mx);
+    return p->cacheable ? p->pos : (int64_t)ftello(p->f);
+}
+void pal_fs_flush(PalFile* p)
+{
+    std::lock_guard<std::mutex> lk(p->mx);
+    fflush(p->f);
+}
+void pal_fs_close(PalFile* p)
+{
+    fclose(p->f);
+    delete p;
+}
 bool pal_fs_stat(const char* path, PalStat* st)
 {
 #ifdef _WIN32
