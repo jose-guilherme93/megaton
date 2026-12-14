@@ -5,6 +5,18 @@ It is written for whoever continues the work (including future me). Numbers here
 
 ---
 
+## 0. Where the port stands (2026-12-13)
+
+**Playable.** Boot → main menu → character creation → Vault 101 → Capital Wasteland, quests, combat, dialogue, death and
+reload, and saves from both the PC and the port. It runs at a **steady 30 fps (33 ms frames) at stock handheld clocks**
+(1020/384/1331) with `fps_limit=30`; at maximum clocks (1785/921/1600) it reaches **60 fps in interiors and light
+exteriors**, 30–50 in heavy urban cells. FXAA antialiasing, a pipeline/shader cache, an in-game menu and telemetry are
+in.
+
+**What is not known yet:** that the *whole* game is crash-free. The far corners of the map and the five DLC areas have
+not each been played end to end. Everything below is what has been measured; a crash report from anywhere is the
+useful next contribution.
+
 ## 1. Goal and constraints
 
 - **Target:** Fallout 3 (PC 1.7.0.3, patched with the Anniversary Patcher) running **natively on the Nintendo Switch 1**
