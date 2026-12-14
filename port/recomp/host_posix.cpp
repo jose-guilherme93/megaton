@@ -710,7 +710,7 @@ void on_fault(int sig, siginfo_t* si, void*)
 void host_flush_log_locked() { if (g_log) fflush(g_log); }
 void watch_boot(void*)
 {
-    const bool g_tap_intro = getenv("FNV_SKIP_INTRO") != nullptr;
+    bool g_tap_intro = getenv("FNV_SKIP_INTRO") != nullptr;   // set by host_window_switch.cpp, after this thread starts
     const char* exit_at = getenv("FNV_EXIT_AT");
     uint32_t want = !exit_at ? 0 : !strcmp(exit_at, "world") ? (uint32_t)kBootWorld : (uint32_t)kBootMenu;
     double timeout = getenv("FNV_TIMEOUT") ? atof(getenv("FNV_TIMEOUT")) : 0;
@@ -723,6 +723,7 @@ void watch_boot(void*)
 #endif
         // intro=1: the opening title cards answer to a key press, so tap Escape once they are on screen (by presented
         // frame, not by wall clock: the cards only appear after the game has loaded)
+        if (!g_tap_intro && getenv("FNV_SKIP_INTRO")) g_tap_intro = true;
         if (g_tap_intro)
         {
             static int taps = 0;
