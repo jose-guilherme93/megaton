@@ -2,6 +2,7 @@
 // (pal_input_key / pal_input_mouse, fed by the browser later); with no input they report idle devices.
 #include "pal_com.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include <stdlib.h>
@@ -127,6 +128,9 @@ const PalEntry* pal_input_entries() { return kInput; }
 void pal_input_script(const char* script)
 {
     std::string sc(script);
+    // std::thread is not usable in this build (creating one throws and, uncaught, ends the process); say so instead.
+    try
+    {
     std::thread([sc]() {
         size_t i = 0;
         while (i < sc.size())
@@ -166,6 +170,13 @@ void pal_input_script(const char* script)
             pal_input_key(dik, false);
         }
     }).detach();
+    }
+    catch (const std::exception& e)
+    {
+        char m[256];
+        snprintf(m, sizeof m, "[input] cannot start the input script thread: %s\n", e.what());
+        fnv_host_log(m);
+    }
 }
 
 // host input (browser): DirectInput scan code (DIK_*) down/up, mouse movement and buttons

@@ -710,6 +710,7 @@ void on_fault(int sig, siginfo_t* si, void*)
 void host_flush_log_locked() { if (g_log) fflush(g_log); }
 void watch_boot(void*)
 {
+    const bool g_tap_intro = getenv("FNV_SKIP_INTRO") != nullptr;
     const char* exit_at = getenv("FNV_EXIT_AT");
     uint32_t want = !exit_at ? 0 : !strcmp(exit_at, "world") ? (uint32_t)kBootWorld : (uint32_t)kBootMenu;
     double timeout = getenv("FNV_TIMEOUT") ? atof(getenv("FNV_TIMEOUT")) : 0;
@@ -720,6 +721,26 @@ void watch_boot(void*)
 #ifdef __SWITCH__
         if (tick % 10 == 0) host_flush_log();
 #endif
+        // intro=1: the opening title cards answer to a key press, so tap Escape once they are on screen (by presented
+        // frame, not by wall clock: the cards only appear after the game has loaded)
+        if (g_tap_intro)
+        {
+            static int taps = 0;
+            static uint64_t down_at = 0;
+            const uint64_t fr = rvk_present_count();
+            if (taps < 2 && fr >= (taps == 0 ? 100u : 220u))
+            {
+                pal_input_key(0x01, true);                  // DIK_ESCAPE
+                down_at = fr ? fr : 1;
+                ++taps;
+                logf("[switch] intro: Escape tap %d at frame %llu\n", taps, (unsigned long long)fr);
+            }
+            else if (down_at && fr >= down_at + 3)
+            {
+                pal_input_key(0x01, false);
+                down_at = 0;
+            }
+        }
         double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_t0).count();
         uint32_t st = g_pal_boot.stage;
         if (st != seen)
@@ -944,9 +965,23 @@ void stall_watch(void*)
     svcSetThreadPriority(CUR_THREAD_HANDLE, 0x20);
     uint64_t last = rvk_present_count();
     bool in = false;
-    double t0 = 0;
+    double t0 = 0, last_report = 0;
     std::string where;
     uint32_t ret = 0, esp = 0;
+    // the return addresses on the main thread's guest stack, as one string (mappable with f3_decomp)
+    auto chain = [](uint32_t from, char* out, size_t n) {
+        out[0] = 0;
+        if (!g_main_ht || from < g_main_ht->stack_lo || from >= g_main_ht->stack_hi) return;
+        size_t used = 0;
+        int shown = 0;
+        for (uint32_t p = from; p + 4 <= g_main_ht->stack_hi && p < from + 0x1000 && shown < 8; p += 4)
+        {
+            const uint32_t v = M32(p);
+            if (!hang_retaddr(v)) continue;
+            used += (size_t)snprintf(out + used, n - used, "%s%08x", shown ? " " : "", v);
+            ++shown;
+        }
+    };
     for (;;)
     {
         svcSleepThread(25000000ll);
@@ -955,20 +990,8 @@ void stall_watch(void*)
         {
             if (in && stall_ms() - t0 >= 250.0)
             {
-                // the guest return addresses on that stack: the chain names the code path, mappable with f3_decomp
-                char stk[160] = "";
-                if (g_main_ht && esp >= g_main_ht->stack_lo && esp < g_main_ht->stack_hi)
-                {
-                    size_t used = 0;
-                    int shown = 0;
-                    for (uint32_t p = esp; p + 4 <= g_main_ht->stack_hi && p < esp + 0x800 && shown < 5; p += 4)
-                    {
-                        const uint32_t v = M32(p);
-                        if (!hang_retaddr(v)) continue;
-                        used += (size_t)snprintf(stk + used, sizeof stk - used, "%s%08x", shown ? " " : "", v);
-                        ++shown;
-                    }
-                }
+                char stk[200];
+                chain(esp, stk, sizeof stk);
                 logf("[stall] %.0f ms with no frame (frame %llu): main thread in %s, ret %08x esp %08x stack %s\n",
                      stall_ms() - t0, (unsigned long long)now, where.c_str(), ret, esp, stk);
             }
@@ -980,6 +1003,7 @@ void stall_watch(void*)
         {
             in = true;
             t0 = stall_ms();
+            last_report = 0;
             where.clear();
         }
         if (g_main_ht)
@@ -992,6 +1016,15 @@ void stall_watch(void*)
                 where = fnv_host_name(fnv_host_base() + 16u * (call - 1));
             else if (inside)
                 where = "the game's own code (no platform call)";
+        }
+        // while it lasts, one line a second with the same information: a run of these is the trace of the loop
+        const double d = stall_ms() - t0;
+        if (d - last_report >= 1000.0)
+        {
+            last_report = d;
+            char stk[200];
+            chain(esp, stk, sizeof stk);
+            logf("[stall] still %.0f ms: %s esp %08x stack %s\n", d, where.empty() ? "?" : where.c_str(), esp, stk);
         }
     }
 }

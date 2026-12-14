@@ -406,12 +406,9 @@ void load_settings()
         }
     rvk_show_fps(show_fps);
     // The opening sequence is the game's own title cards (no [bink] line ever runs: the .bik is not what is on screen).
-    // It answers to a key press, so tap Escape twice, early enough to land inside the sequence and not the menu.
-    if (skip_intro)
-    {
-        pal_input_script("1500:01,2500:01");
-        fnv_host_log("[switch] intro: tapping Escape to leave the opening sequence\n");
-    }
+    // It answers to a key press. The taps are made by the boot watcher (host_posix.cpp, watch_boot), which already runs
+    // on a timer: creating a std::thread here threw and killed the process before the game started.
+    if (skip_intro) setenv("FNV_SKIP_INTRO", "1", 1);
     rvk_set_fps_limit(fps_limit);
     fnv_memmgr_trace(mem_trace);
     if (!snap_frames.empty())
@@ -422,6 +419,7 @@ void load_settings()
         setenv("FNV_SNAP_DIR", sd.c_str(), 1);
     }                    // the ini's value was only applied when the menu changed it
     rvk_set_aa(!strcmp(aa.c_str(), "off") ? 0 : !strcmp(aa.c_str(), "fxaa+") ? 2 : 1);
+    fnv_host_log("[switch] settings applied\n");
     profiler_start(profile);
     // graphics and threads: answered as INI overrides when the game reads its settings (pal_kernel.cpp, FNV_INI)
     static const char* const kLow =
