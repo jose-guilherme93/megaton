@@ -36,6 +36,11 @@ useful next contribution.
 - Repository: `jose-guilherme93/megaton` (independent, not a fork; history starts from `Bugel/fo3Ounce` upstream).
 - `origin` = the GitHub repo above, `upstream` = `https://github.com/Bugel/fo3Ounce` (Switch 2 base port).
 - Release `v0.1-alpha` carries `fo3.nsp` (title ID `0100000000ff3000`).
+- Self-update: on boot the launcher checks `releases/latest` and compares its `tag_name` with the build's
+  `VERSION_TAG` (`port/switch/fo3/Makefile`, default `v0.1-alpha`; **bump it in each release**). `fo3.nsp` is
+  downloaded to `sdmc:/switch/megaton/update/` and installed over the running title through NCM/NS (same SD
+  storage, CNMT decrypted with the console keys via `spl`, no ticket needed for the homebrew NSP); then reboots.
+  The old version's NCAs are removed after the new record is committed.
 - PlayPorted (`playported.com/ports/3692-fallout-3/`) indexed the repo automatically (it crawls GitHub topics/releases);
   nobody submitted it. The listing can be claimed with GitHub login to fix its "Not playable yet" status.
 
@@ -47,6 +52,7 @@ port/recomp/
   host_posix.cpp        the Switch host: guest window, VirtualAlloc, threads, log, fault reports, profile flush
   host_window_switch.cpp the console: surface, audio, pad, clocks, settings store, menu actions, telemetry
   megaton_ui.*          the in-game menu and stats panel (drawn with a 5x7 font, blitted by the renderer)
+  megaton_updater.*     self-update: GitHub latest-release check (libcurl), NSP download, NCM/NS install, reboot
   pal_kernel.cpp        Win32 kernel + files + threads + sync primitives
   pal_fs_std.cpp        stdio file backend used by pal_kernel (case-insensitive cache, saves)
   pal_d3d9.cpp          D3D9 -> command ring, textures/buffers/shaders/state

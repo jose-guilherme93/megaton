@@ -30,6 +30,7 @@
 #include "pal_sound.h"
 #include "renderer_vk.h"
 #include "megaton_ui.h"
+#include "megaton_updater.h"
 
 void host_flush_log();                              // host_posix.cpp
 void profiler_start(bool on);                       // host_posix.cpp
@@ -618,9 +619,16 @@ bool host_window_open()
     RvkWindow rw{exts, 2, make_surface, nullptr, w, h};
     if (!rvk_init(rw)) return false;
     load_settings();
+    std::string ver = megaton_update_version();
+    if (!ver.empty() && (ver[0] == 'v' || ver[0] == 'V')) ver.erase(0, 1);
+    ver += "  SWITCH 1";
+    static std::string g_menu_version;
+    g_menu_version = ver;
     static const MegatonHost menu_host{settings_get, settings_set, save_telemetry, take_screenshot, quit_to_home,
-                                       "MEGATON", "0.1  SWITCH 1"};
+                                       megaton_update_action, megaton_update_get, "MEGATON",
+                                       g_menu_version.c_str()};
     megaton_bind(menu_host);
+    megaton_update_init(g_game_dir.c_str());
     pal_d3d_enable_ring(64u << 20);
     fnv_host_log("[switch] draw ring ready\n");
     fnv_host_spawn_stack(renderer_thread, nullptr, 4u << 20);

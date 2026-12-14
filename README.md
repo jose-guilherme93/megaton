@@ -104,6 +104,11 @@ Press **L + R + D-pad up** while the game runs. The game keeps running behind it
 it with **B** or the same combo.
 
 - **Resume game**
+- **Update NSP** — the launcher checks the latest GitHub release when the game starts. If there is a newer tag than
+  the one this build was compiled with (`VERSION_TAG` in `port/switch/fo3/Makefile`), a banner appears at the top of
+  the launcher; select **Update NSP** and press **A** to download `fo3.nsp`, install it over the current title and
+  restart. With no update available the item re-checks on demand. Requires internet and the NSP installed on the SD card
+  (with Atmosphère + sigpatches, as for any NSP install)
 - **FPS counter** — on/off, saved to `megaton.ini`
 - **Stats overlay** — frame time, the worst frame of the last two seconds, GPU time, draws, memory, clocks, shader cache
 - **Frame limit** — off / 30 / 60 (30 is what keeps the frame time flat)
@@ -189,7 +194,9 @@ License: see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
    O script valida o executável, copia o `Data/` inteiro e confere cada arquivo byte a byte.
 3. Abra **Megaton** no menu inicial do console. Dentro do jogo, **L + R + direcional para cima** abre o menu do launcher
-   (FPS, preset gráfico, screenshot, telemetria e sair).
+   (FPS, preset gráfico, screenshot, telemetria, **Update NSP** e sair). Quando sair uma release mais nova no GitHub, um
+   banner de atualização aparece no topo do launcher; selecione **Update NSP** e aperte **A** para baixar, instalar e
+   reiniciar. O NSP precisa estar instalado no cartão SD e o console com internet.
 
 A pasta `sdmc:/switch/megaton/` é criada pelo script; o NSP não contém arquivos do jogo. Para reportar problemas, envie a
 pasta mais recente de `sdmc:/switch/megaton/telemetry/`.

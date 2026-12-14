@@ -105,6 +105,7 @@ double g_fps = 0;
 uint32_t g_w = 1280, g_h = 720;
 int g_fps_shown = -1;
 MegatonStats g_stats;
+MegatonUpdateInfo g_update;
 bool g_stats_on = false;
 double g_stats_t0 = 0;
 std::string g_stats_last;
@@ -112,10 +113,33 @@ std::vector<uint32_t> g_px((size_t)kW * kH, kBg);
 std::vector<uint32_t> g_stats_px((size_t)kStatsW * kStatsH, kBg);
 MegatonHost g_host{};
 
-enum Item { kResume, kFps, kStats, kLimit, kAA, kIntro, kGraphics, kScreenshot, kTelemetry, kQuit, kCount };
-const char* const kLabels[kCount] = {"RESUME GAME", "FPS COUNTER", "STATS OVERLAY",  "FRAME LIMIT", "ANTIALIASING",
-                                     "SKIP INTRO",  "GRAPHICS PRESET", "TAKE SCREENSHOT", "SAVE TELEMETRY",
-                                     "QUIT TO HOME MENU"};
+enum Item { kResume, kUpdate, kFps, kStats, kLimit, kAA, kIntro, kGraphics, kScreenshot, kTelemetry, kQuit, kCount };
+const char* const kLabels[kCount] = {"RESUME GAME", "UPDATE NSP", "FPS COUNTER",  "STATS OVERLAY", "FRAME LIMIT",
+                                     "ANTIALIASING", "SKIP INTRO", "GRAPHICS PRESET", "TAKE SCREENSHOT",
+                                     "SAVE TELEMETRY", "QUIT TO HOME MENU"};
+
+bool same_update(const MegatonUpdateInfo& a, const MegatonUpdateInfo& b)
+{
+    return a.state == b.state && a.progress == b.progress && !strcmp(a.latest, b.latest) &&
+           !strcmp(a.message, b.message);
+}
+void refresh_update()
+{
+    if (!g_host.update_get) return;
+    MegatonUpdateInfo n{};
+    g_host.update_get(&n);
+    if (!same_update(n, g_update))
+    {
+        g_update = n;
+        g_dirty = true;
+    }
+}
+bool update_banner_visible()
+{
+    return g_update.state == MEGATON_UPDATE_AVAILABLE || g_update.state == MEGATON_UPDATE_DOWNLOADING ||
+           g_update.state == MEGATON_UPDATE_INSTALLING || g_update.state == MEGATON_UPDATE_DONE ||
+           g_update.state == MEGATON_UPDATE_ERROR;
+}
 
 std::string setting(const char* key)
 {
@@ -134,6 +158,25 @@ std::string upper(std::string s)
 }
 std::string value_of(int item)
 {
+    if (item == kUpdate)
+    {
+        char b[64];
+        switch (g_update.state)
+        {
+            case MEGATON_UPDATE_CHECKING: return "CHECKING...";
+            case MEGATON_UPDATE_AVAILABLE: return upper(g_update.latest[0] ? g_update.latest : "new release") + " AVAILABLE";
+            case MEGATON_UPDATE_DOWNLOADING:
+                snprintf(b, sizeof b, "DOWNLOADING %d%%", g_update.progress);
+                return b;
+            case MEGATON_UPDATE_INSTALLING:
+                snprintf(b, sizeof b, "INSTALLING %d%%", g_update.progress);
+                return b;
+            case MEGATON_UPDATE_DONE: return "RESTART TO APPLY";
+            case MEGATON_UPDATE_UP_TO_DATE: return "UP TO DATE";
+            case MEGATON_UPDATE_ERROR: return "FAILED - RETRY";
+            default: return "CHECK NOW";
+        }
+    }
     if (item == kFps) return setting("show_fps") == "0" ? "OFF" : "ON";
     if (item == kStats) return setting("stats") == "1" ? "ON" : "OFF";
     if (item == kLimit)
@@ -219,6 +262,9 @@ void do_action()
     switch (g_sel)
     {
         case kResume: g_open = false; g_dirty = true; break;
+        case kUpdate:
+            if (g_host.update_action) g_host.update_action();
+            break;
         case kFps:
         case kStats:
         case kLimit:
@@ -249,33 +295,73 @@ void draw()
 {
     uint32_t* px = g_px.data();
     std::fill(g_px.begin(), g_px.end(), kBg);
-    fill_rect(px, (int)kW, (int)kH, 0, 0, kW, 68, kPanel);
-    fill_rect(px, (int)kW, (int)kH, 0, 68, kW, 3, kAmber);
-    draw_text(px, (int)kW, (int)kH, 28, 22, 3, kAmber, g_host.title ? g_host.title : "MEGATON");
+    fill_rect(px, (int)kW, (int)kH, 0, 0, kW, 64, kPanel);
+    fill_rect(px, (int)kW, (int)kH, 0, 64, kW, 3, kAmber);
+    draw_text(px, (int)kW, (int)kH, 28, 19, 3, kAmber, g_host.title ? g_host.title : "MEGATON");
     if (g_host.version)
     {
         const int w = text_width(2, g_host.version);
-        draw_text(px, (int)kW, (int)kH, (int)kW - 28 - w, 30, 2, kDim, g_host.version);
+        draw_text(px, (int)kW, (int)kH, (int)kW - 28 - w, 27, 2, kDim, g_host.version);
     }
     char info[128];
     snprintf(info, sizeof info, "FALLOUT 3 1.7.0.3    %ux%u    %d FPS", g_w, g_h, (int)(g_fps + 0.5));
-    draw_text(px, (int)kW, (int)kH, 28, 86, 2, kDim, info);
-    fill_rect(px, (int)kW, (int)kH, 28, 112, (int)kW - 56, 1, kLine);
+    draw_text(px, (int)kW, (int)kH, 28, 78, 2, kDim, info);
+    fill_rect(px, (int)kW, (int)kH, 28, 100, (int)kW - 56, 1, kLine);
 
+    // The update banner: a full-width strip under the header whenever a release is available, in progress, done or
+    // failed. It is what the user sees first when opening the launcher.
+    const bool banner = update_banner_visible();
+    if (banner)
+    {
+        uint32_t bg = kAmber, fg = kDark;
+        char text[128] = {};
+        const std::string tag = upper(g_update.latest[0] ? g_update.latest : "NEW RELEASE");
+        switch (g_update.state)
+        {
+            case MEGATON_UPDATE_AVAILABLE:
+                snprintf(text, sizeof text, "NEW RELEASE %s AVAILABLE - SELECT UPDATE NSP BELOW", tag.c_str());
+                break;
+            case MEGATON_UPDATE_DOWNLOADING:
+                snprintf(text, sizeof text, "DOWNLOADING UPDATE %s  %d%% - KEEP THE CONSOLE ON", tag.c_str(),
+                         g_update.progress);
+                break;
+            case MEGATON_UPDATE_INSTALLING:
+                snprintf(text, sizeof text, "INSTALLING UPDATE %s  %d%% - DO NOT TURN OFF", tag.c_str(),
+                         g_update.progress);
+                break;
+            case MEGATON_UPDATE_DONE:
+                bg = rgb(74, 190, 112);
+                snprintf(text, sizeof text, "UPDATE %s INSTALLED - PRESS A TO RESTART", tag.c_str());
+                break;
+            default:
+                bg = rgb(196, 72, 72);
+                fg = kText;
+                snprintf(text, sizeof text, "UPDATE FAILED - SELECT UPDATE NSP TO TRY AGAIN");
+                break;
+        }
+        fill_rect(px, (int)kW, (int)kH, 28, 106, (int)kW - 56, 36, bg);
+        draw_text(px, (int)kW, (int)kH, 44, 117, 2, fg, text);
+    }
+
+    const int y0 = banner ? 156 : 126;
     for (int i = 0; i < kCount; ++i)
     {
-        const int y = 126 + i * 38;
+        const int y = y0 + i * 30;
         if (i == g_sel)
         {
-            fill_rect(px, (int)kW, (int)kH, 28, y - 9, (int)kW - 56, 34, kSel);
-            fill_rect(px, (int)kW, (int)kH, 28, y - 9, 6, 34, kAmber);
+            fill_rect(px, (int)kW, (int)kH, 28, y - 6, (int)kW - 56, 26, kSel);
+            fill_rect(px, (int)kW, (int)kH, 28, y - 6, 6, 26, kAmber);
         }
-        draw_text(px, (int)kW, (int)kH, 56, y, 2, i == g_sel ? kText : kText, kLabels[i]);
+        draw_text(px, (int)kW, (int)kH, 56, y, 2, kText, kLabels[i]);
         const std::string v = value_of(i);
         if (!v.empty())
         {
             const int w = text_width(2, v.c_str());
-            draw_text(px, (int)kW, (int)kH, (int)kW - 56 - w, y, 2, i == g_sel ? kAmber : kDim, v.c_str());
+            uint32_t vc = i == g_sel ? kAmber : kDim;
+            if (i == kUpdate && (g_update.state == MEGATON_UPDATE_AVAILABLE ||
+                                 g_update.state == MEGATON_UPDATE_DONE))
+                vc = kAmber;
+            draw_text(px, (int)kW, (int)kH, (int)kW - 56 - w, y, 2, vc, v.c_str());
         }
         else if (i == kScreenshot || i == kTelemetry || i == kQuit)
         {
@@ -287,21 +373,21 @@ void draw()
 
     if (!g_status.empty())
     {
-        // wrap at 78 characters to stay inside the panel
+        // wrap at 74 characters to stay inside the panel; the two lines sit above the footer
         std::string s = g_status;
         int line = 0;
         while (!s.empty() && line < 2)
         {
-            std::string part = s.substr(0, 78);
+            std::string part = s.substr(0, 74);
             const size_t sp = part.find_last_of(' ');
-            if (s.size() > 78 && sp != std::string::npos && sp > 40) part = s.substr(0, sp);
-            draw_text(px, (int)kW, (int)kH, 28, 448 + line * 18, 2, kAmber, part.c_str());
+            if (s.size() > 74 && sp != std::string::npos && sp > 40) part = s.substr(0, sp);
+            draw_text(px, (int)kW, (int)kH, 28, 482 + line * 14, 2, kAmber, part.c_str());
             s = s.size() > part.size() ? s.substr(part.size() + (s[part.size()] == ' ' ? 1 : 0)) : std::string();
             ++line;
         }
     }
-    fill_rect(px, (int)kW, (int)kH, 28, 494, (int)kW - 56, 1, kLine);
-    draw_text(px, (int)kW, (int)kH, 28, 506, 2, kDim,
+    fill_rect(px, (int)kW, (int)kH, 28, 514, (int)kW - 56, 1, kLine);
+    draw_text(px, (int)kW, (int)kH, 28, 520, 2, kDim,
               "L+R+UP CLOSE   UP/DOWN MOVE   LEFT/RIGHT CHANGE   A SELECT   B CLOSE");
     g_dirty = false;
     ++g_version;
@@ -313,6 +399,7 @@ void megaton_bind(const MegatonHost& host)
 {
     std::lock_guard<std::mutex> lk(g_mx);
     g_host = host;
+    g_update = MegatonUpdateInfo{};
     g_stats_on = host.get && host.get("stats") && !strcmp(host.get("stats"), "1");
 }
 
@@ -345,6 +432,7 @@ void megaton_tick(const MegatonStats& stats)
         g_fps_shown = f;
         g_dirty = true;
     }
+    refresh_update();
 }
 
 void megaton_input(const MegatonPad& pad)
@@ -357,7 +445,12 @@ void megaton_input(const MegatonPad& pad)
     {
         g_open = !g_open;
         g_dirty = true;
-        if (g_open) g_status.clear();
+        if (g_open)
+        {
+            g_status.clear();
+            refresh_update();
+            if (g_update.state == MEGATON_UPDATE_AVAILABLE) g_sel = kUpdate;
+        }
         prev = pad;
         return;
     }
@@ -412,6 +505,7 @@ const uint8_t* megaton_frame(uint32_t* w, uint32_t* h, uint64_t* version, bool* 
     std::lock_guard<std::mutex> lk(g_mx);
     if (g_open)
     {
+        refresh_update();
         if (g_dirty || g_status != g_status_shown)
         {
             g_status_shown = g_status;

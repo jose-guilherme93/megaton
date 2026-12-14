@@ -25,6 +25,8 @@ include $(DEVKITPRO)/libnx/switch_rules
 APP_TITLE	:=	Megaton (Fallout 3)
 APP_AUTHOR	:=	jose-guilherme93
 APP_VERSION	:=	0.1
+# Release tag this build reports to the self-update check (megaton_updater.cpp); bump with each release.
+VERSION_TAG	?=	v0.1-alpha
 TARGET		:=	fo3
 BUILD		:=	build
 INCLUDES	:=
@@ -38,7 +40,8 @@ SOURCES	:=	$(RECOMP) $(PORTSRC)
 SHARDS	:=	$(notdir $(wildcard $(RECOMP)/recomp_[0-9][0-9].cpp))
 PORT	:=	fnv_recomp_rt.cpp fnv_intrinsics.cpp pal_kernel.cpp fo3_memmgr.cpp pal_fs_std.cpp pal_com.cpp pal_user.cpp \
 			pal_input.cpp pal_start.cpp pal_dsound.cpp pal_d3d9.cpp pal_d3dx.cpp pal_dshow.cpp pal_bink.cpp \
-			guest_heap.cpp host_posix.cpp host_window_switch.cpp renderer_vk.cpp megaton_ui.cpp fo3_bsadbg.cpp
+			guest_heap.cpp host_posix.cpp host_window_switch.cpp renderer_vk.cpp megaton_ui.cpp megaton_updater.cpp \
+			fo3_bsadbg.cpp
 
 # No LTO for the first Switch 1 build: 64 shards plus the platform layer already make a large link, and the console's
 # CPU budget is tight enough that a working binary is worth more than the last few percent. Add -flto=8 to OPT later.
@@ -54,8 +57,9 @@ ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 CFLAGS	:=	$(OPT) -ffunction-sections -fdata-sections $(ARCH) -w \
 			-fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks \
 			-DFNV_GUEST_BASE_RUNTIME -DFNV_HAVE_VORBIS -DFNV_HAVE_MPG123 -DFNV_HAVE_FFMPEG -DFNV_TSO_BUILD=$(TSO) \
-			-DFNV_GUEST_WINDOW_MB=$(WINDOW_MB) -DFNV_HOST_HEAP_MB=$(HOST_MB) -DFNV_GAME_STACK_MB=128 -DFNV_HOST_STACK_MB=4 $(EXTRA)
-CFLAGS	+=	$(INCLUDE) -D__SWITCH__ -I$(PORTSRC) -I$(VKD3D)/include
+			-DFNV_GUEST_WINDOW_MB=$(WINDOW_MB) -DFNV_HOST_HEAP_MB=$(HOST_MB) -DFNV_GAME_STACK_MB=128 -DFNV_HOST_STACK_MB=4 \
+			-DMEGATON_VERSION_TAG=\"$(VERSION_TAG)\" $(EXTRA)
+CFLAGS	+=	$(INCLUDE) -D__SWITCH__ -I$(PORTSRC) -I$(VKD3D)/include -I$(PORTLIBS)/include -DCURL_STATICLIB
 # Profile-guided optimization. PGO=gen builds with counters (slow, for one training session; the profiles are written to
 # /src/local/pgo, which on the console is sdmc:/src/local/pgo). Pull that folder to local/pgo (so the container sees it as
 # /src/local/pgo) and build PGO=use: the same sources compiled with the real branch and call counts.
@@ -73,7 +77,7 @@ ifeq ($(PGO),gen)
 LDFLAGS	+=	-fprofile-generate=/src/local/pgo           # links the counter runtime (libgcov)
 endif
 LIBS	:=	$(VKD3D)/.libs/libvkd3d-shader.a -lvulkan -lzstd -lexpat -lvorbisfile -lvorbis -logg -lmpg123 \
-			-lavformat -lavcodec -lswresample -lavutil -ldav1d -lbz2 -lz -lnx
+			-lavformat -lavcodec -lswresample -lavutil -ldav1d -lbz2 -lcurl -lz -lnx
 LIBDIRS	:=	$(PORTLIBS) $(LIBNX)
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))
@@ -102,6 +106,8 @@ all	:	$(OUTPUT).nro
 $(OUTPUT).nro	:	$(OUTPUT).elf $(OUTPUT).nacp
 $(OUTPUT).elf	:	$(OFILES)
 -include $(DEPENDS)
+# VERSION_TAG lives in this Makefile and is compiled into megaton_updater.cpp: rebuild it when the tag changes.
+megaton_updater.o: $(TOPDIR)/Makefile
 # x86 store order for the game's own code (fnv_recomp.h FNV_TSO_STORES): its spinlocks release with plain stores, and
 # without this the FNV port crashed after ~8 min on the Switch. `make TSO=0` builds without it.
 ifeq ($(PGO),gen)

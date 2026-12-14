@@ -5,6 +5,26 @@
 #pragma once
 #include <stdint.h>
 
+enum MegatonUpdateState
+{
+    MEGATON_UPDATE_IDLE = 0,
+    MEGATON_UPDATE_CHECKING,
+    MEGATON_UPDATE_AVAILABLE,
+    MEGATON_UPDATE_DOWNLOADING,
+    MEGATON_UPDATE_INSTALLING,
+    MEGATON_UPDATE_DONE,
+    MEGATON_UPDATE_UP_TO_DATE,
+    MEGATON_UPDATE_ERROR,
+};
+
+struct MegatonUpdateInfo
+{
+    int state = MEGATON_UPDATE_IDLE;
+    int progress = 0;                          // 0..100 while downloading / installing
+    char latest[48] = {};                      // release tag, e.g. v0.2-alpha
+    char message[160] = {};                    // detail for the status/log
+};
+
 struct MegatonHost
 {
     // megaton.ini, owned by the host
@@ -14,6 +34,9 @@ struct MegatonHost
     void (*save_telemetry)();
     void (*screenshot)();
     void (*quit)();
+    // self-update: one action button and a snapshot of its state
+    void (*update_action)();
+    void (*update_get)(MegatonUpdateInfo* out);
     // the version line in the header (build date, title)
     const char* title;
     const char* version;
