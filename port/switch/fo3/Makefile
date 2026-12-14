@@ -54,7 +54,7 @@ ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 CFLAGS	:=	$(OPT) -ffunction-sections -fdata-sections $(ARCH) -w \
 			-fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks \
 			-DFNV_GUEST_BASE_RUNTIME -DFNV_HAVE_VORBIS -DFNV_HAVE_MPG123 -DFNV_HAVE_FFMPEG -DFNV_TSO_BUILD=$(TSO) \
-			-DFNV_GUEST_WINDOW_MB=$(WINDOW_MB) -DFNV_HOST_HEAP_MB=$(HOST_MB) -DFNV_GAME_STACK_MB=128 -DFNV_HOST_STACK_MB=16 $(EXTRA)
+			-DFNV_GUEST_WINDOW_MB=$(WINDOW_MB) -DFNV_HOST_HEAP_MB=$(HOST_MB) -DFNV_GAME_STACK_MB=128 -DFNV_HOST_STACK_MB=4 $(EXTRA)
 CFLAGS	+=	$(INCLUDE) -D__SWITCH__ -I$(PORTSRC) -I$(VKD3D)/include
 # Profile-guided optimization. PGO=gen builds with counters (slow, for one training session; the profiles are written to
 # /src/local/pgo, which on the console is sdmc:/src/local/pgo). Pull that folder to local/pgo (so the container sees it as

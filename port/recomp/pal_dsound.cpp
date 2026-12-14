@@ -461,7 +461,7 @@ void pal_sound_enable(uint32_t frames, uint32_t target)
     g_audio.rate = PAL_AUDIO_RATE;
     g_audio.write = g_audio.read = 0;
     g_audio.enabled = 1;
-    fnv_host_spawn([](void*) { mixer_thread(); }, nullptr);   // the host's threads: big stacks the console can give
+    fnv_host_spawn_stack([](void*) { mixer_thread(); }, nullptr, 2u << 20);   // mixer: mpg123 on a small host stack
 }
 
 // debugging (the page's console: Module._fnv_sound_debug()): every playing buffer to the log

@@ -83,6 +83,8 @@ const char* fnv_host_exe_path();
 const char* fnv_host_log_path();
 //   memory left in the process's budget (Switch: svcGetInfo), for out-of-memory diagnostics
 uint64_t fnv_host_free_mb();
+//   memory currently allocated from the newlib host heap (Switch: mallinfo uordblks, MB); 0 where unsupported
+uint64_t fnv_host_heap_used_mb();
 //   writes the profile counters of a PGO=gen build (no-op otherwise); call before _exit
 void host_profile_flush();
 //   the clocks the host set, in MHz (0 = unknown; the stats overlay shows them)

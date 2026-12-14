@@ -32,6 +32,7 @@
 #include <strings.h>
 #include <unistd.h>
 #ifdef __SWITCH__
+#include <malloc.h>
 #include <sys/stat.h>
 #include <switch.h>
 #include <switch/runtime/env.h>
@@ -77,6 +78,10 @@ extern "C" { uintptr_t fnv_gb; }     // where the kernel put the window (as ASLR
 extern "C" void pal_frame_done_notify();
 void host_thread_place(int role);                     // below: which core a thread runs on (Switch)
 uint64_t rvk_present_count();                       // renderer_vk.cpp: frames presented (Switch hang watchdog)
+#ifdef __SWITCH__
+void reap_finished_threads();                       // below: join and free stacks of finished threads
+void thread_stack_finished(pthread_t th, void* mem);
+#endif
 
 #ifdef __SWITCH__
 extern size_t g_heap_size_mb;                        // heap the kernel granted this process (host_posix.cpp, bottom)
@@ -802,6 +807,8 @@ void watch_boot(void*)
     {
         usleep(100000);
 #ifdef __SWITCH__
+        reap_finished_threads();                       // the game starts and stops threads while streaming; their stacks
+                                                       // are malloc memory, so free them once the thread has exited
         if (tick % 10 == 0) host_flush_log();
 #endif
         // intro=1: the opening title cards answer to a key press, so tap Escape once they are on screen (by presented
@@ -1139,7 +1146,7 @@ void hang_watch(void*)
 #endif
 void start_profiler(bool on)
 {
-    if (on && !g_profile.exchange(true)) fnv_host_spawn(profiler, nullptr);
+    if (on && !g_profile.exchange(true)) fnv_host_spawn_stack(profiler, nullptr, 1u << 20);
 }
 
 void* game_main(void*)
@@ -1173,7 +1180,7 @@ void start_ring_dump(const char* path)
     pal_d3d_enable_ring(64u << 20);
     static FILE* f = fopen(path, "wb");
     static int limit = getenv("FNV_RING_FRAMES") ? atoi(getenv("FNV_RING_FRAMES")) : 600;
-    fnv_host_spawn([](void*) {
+    fnv_host_spawn_stack([](void*) {
         D3dRing* r = pal_d3d_ring();
         int frames = 0;
         for (;;)
@@ -1187,7 +1194,7 @@ void start_ring_dump(const char* path)
             if (op == OP_PRESENT && ++frames == limit && f) { fclose(f); f = nullptr; logf("[posix] ring dump done\n"); }
             __atomic_store_n(&r->read, rd + 8 + len, __ATOMIC_RELEASE);
         }
-    }, nullptr);
+    }, nullptr, 1u << 20);
 }
 } // namespace
 
@@ -1385,6 +1392,40 @@ void host_thread_place(int role)                     // 0 any thread, 1 the game
 #endif
 }
 
+#ifdef __SWITCH__
+// A thread created with pthread_attr_setstack owns a malloc'd stack that must be freed after the thread exits, from
+// another thread (freeing the memory a thread is still running on is not safe). The exiting thread hands {pthread_self,
+// stack} to a small fixed table without allocating; watch_boot joins and frees the entries every 100 ms. Without this
+// every game thread that starts and stops while a cell streams leaked its whole stack from the host heap.
+namespace {
+struct ReapEntry { pthread_t th; void* mem; };
+constexpr int kReapMax = 256;
+std::mutex g_reap_mx;
+ReapEntry g_reap[kReapMax];
+int g_reap_n;
+}
+void thread_stack_finished(pthread_t th, void* mem)
+{
+    std::lock_guard<std::mutex> lk(g_reap_mx);
+    if (g_reap_n < kReapMax) g_reap[g_reap_n++] = {th, mem};
+}
+void reap_finished_threads()
+{
+    ReapEntry local[kReapMax];
+    int n = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_reap_mx);
+        n = g_reap_n;
+        if (n) memcpy(local, g_reap, (size_t)n * sizeof local[0]);
+        g_reap_n = 0;
+    }
+    for (int i = 0; i < n; ++i)
+    {
+        // join() waits for a thread that has already signalled its finish; its stack is no longer in use afterwards
+        if (pthread_join(local[i].th, nullptr) == 0) free(local[i].mem);
+    }
+}
+#endif
 // a native thread with a big stack (recompiled code nests one host frame per guest call). On the Switch the stack is
 // plain malloc memory: the libnx heap can be fragmented by the 2 GB guest window, so a large stack may be refused.
 bool start_thread(pthread_t* th, void* (*fn)(void*), void* arg, size_t stack, const char* what)
@@ -1393,14 +1434,24 @@ bool start_thread(pthread_t* th, void* (*fn)(void*), void* arg, size_t stack, co
     pthread_attr_init(&at);
     int r = -1;
 #ifdef __SWITCH__
+    struct Thunk { void* (*fn)(void*); void* arg; void* mem; };
     for (size_t sz = stack; sz >= (1u << 20) && r != 0; sz /= 2)
     {
         void* mem = malloc(sz + 0x1000);
         if (!mem) { logf("[switch] %s: no memory for a %zu MB stack\n", what, sz >> 20); continue; }
+        Thunk* t = (Thunk*)malloc(sizeof(Thunk));
+        if (!t) { logf("[switch] %s: no memory for a thread start record\n", what); free(mem); continue; }
+        *t = {fn, arg, mem};
         void* top = (void*)(((uintptr_t)mem + 0xfff) & ~(uintptr_t)0xfff);
         pthread_attr_setstack(&at, top, sz);
-        r = pthread_create(th, &at, fn, arg);
-        if (r != 0) { logf("[switch] %s: thread with a %zu MB stack failed (%d)\n", what, sz >> 20, r); free(mem); }
+        r = pthread_create(th, &at, [](void* p) -> void* {
+            Thunk t = *(Thunk*)p;
+            free(p);
+            void* ret = t.fn(t.arg);
+            thread_stack_finished(pthread_self(), t.mem);
+            return ret;
+        }, t);
+        if (r != 0) { logf("[switch] %s: thread with a %zu MB stack failed (%d)\n", what, sz >> 20, r); free(t); free(mem); }
         else if (sz != stack) logf("[switch] %s: running on a %zu MB stack\n", what, sz >> 20);
     }
 #else
@@ -1431,7 +1482,10 @@ uintptr_t fnv_host_spawn_stack(void (*fn)(void*), void* arg, size_t stack)
         delete p;
         return 0;
     }
-    pthread_detach(th);
+#ifndef __SWITCH__
+    pthread_detach(th);                              // Switch threads are joined by reap_finished_threads so their
+                                                     // malloc'd stacks can be freed
+#endif
     return 0;
 }
 void fnv_host_set_priority(uintptr_t, int) {}
@@ -1456,6 +1510,15 @@ uint64_t fnv_host_free_mb()
     svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
     svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
     return total > used ? (total - used) >> 20 : 0;
+#else
+    return 0;
+#endif
+}
+uint64_t fnv_host_heap_used_mb()
+{
+#ifdef __SWITCH__
+    const struct mallinfo mi = mallinfo();
+    return (uint64_t)mi.uordblks >> 20;
 #else
     return 0;
 #endif
@@ -1572,6 +1635,8 @@ int main(int argc, char** argv)
         catch (const std::exception& e) { m = e.what(); }
         catch (...) {}
         logf("[switch] uncaught C++ exception: %s\n", m);
+        logf("[switch] host heap %llu MB used of %llu MB at the exception\n", (unsigned long long)fnv_host_heap_used_mb(),
+             (unsigned long long)FNV_HOST_HEAP_MB);
         abort();
     });
     signal(SIGABRT, [](int) {                        // abort() (a failed Vulkan call, a C++ error): say so in the log
@@ -1614,7 +1679,7 @@ int main(int argc, char** argv)
     {
         static std::string lines;
         lines = cl;
-        fnv_host_spawn([](void*) {
+        fnv_host_spawn_stack([](void*) {
             size_t i = 0;
             while (i < lines.size())
             {
@@ -1627,13 +1692,15 @@ int main(int argc, char** argv)
                 logf("[posix] console: %s\n", step.c_str() + colon + 1);
                 pal_console_line(step.c_str() + colon + 1);
             }
-        }, nullptr);
+        }, nullptr, 1u << 20);
     }
     if (const char* st = getenv("FNV_START")) if (!strcmp(st, "quick")) pal_start_quick();
-    fnv_host_spawn(watch_boot, nullptr);
+    // The host's own threads do not run recompiled guest code, so they do not need the 16 MB large-stack budget:
+    // those stacks live in the 992 MB newlib heap (the same heap as NVK device memory and Mesa pipeline state).
+    fnv_host_spawn_stack(watch_boot, nullptr, 1u << 20);
 #ifdef __SWITCH__
-    fnv_host_spawn(hang_watch, nullptr);
-    fnv_host_spawn(stall_watch, nullptr);
+    fnv_host_spawn_stack(hang_watch, nullptr, 1u << 20);
+    fnv_host_spawn_stack(stall_watch, nullptr, 1u << 20);
 #endif
 #ifndef __SWITCH__
     if (getenv("FNV_PROFILE_FILE")) g_prof_path = getenv("FNV_PROFILE_FILE");

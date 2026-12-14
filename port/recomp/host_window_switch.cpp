@@ -110,7 +110,7 @@ void open_audio()
         memset(b.buffer, 0, bytes);
         audoutAppendAudioOutBuffer(&b);
     }
-    fnv_host_spawn(audio_thread, nullptr);
+    fnv_host_spawn_stack(audio_thread, nullptr, 1u << 20);
     char m[96];
     snprintf(m, sizeof m, "[switch] audio %u Hz, %u channels\n", audoutGetSampleRate(), audoutGetChannelCount());
     fnv_host_log(m);
@@ -619,17 +619,17 @@ bool host_window_open()
     megaton_bind(menu_host);
     pal_d3d_enable_ring(64u << 20);
     fnv_host_log("[switch] draw ring ready\n");
-    fnv_host_spawn(renderer_thread, nullptr);
+    fnv_host_spawn_stack(renderer_thread, nullptr, 4u << 20);
 #ifdef FNV_PGO_GEN
     // a training build writes its counters while the game runs, so a crash does not lose the whole session
-    fnv_host_spawn([](void*) {
+    fnv_host_spawn_stack([](void*) {
         for (;;)
         {
             svcSleepThread(30000000000ll);
             host_profile_flush();
             fnv_host_log("[pgo] counters written\n");
         }
-    }, nullptr);
+    }, nullptr, 1u << 20);
     fnv_host_log("[pgo] training build: counters to /src/local/pgo every 30 s and at exit\n");
 #endif
     fnv_host_log("[switch] renderer thread started\n");

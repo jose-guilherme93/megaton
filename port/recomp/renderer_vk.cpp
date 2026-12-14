@@ -111,6 +111,7 @@ VkPhysicalDevice g_phys;
 VkDevice g_dev;
 VkQueue g_queue;
 uint32_t g_qfam;
+std::atomic<uint64_t> g_present_count;       // frames presented (also the pipeline LRU tick)
 VkSurfaceKHR g_surface;
 VkPhysicalDeviceMemoryProperties g_memprops;
 VkPhysicalDeviceProperties g_props;
@@ -287,7 +288,7 @@ HostBuffer make_host_buffer(VkDeviceSize size, VkBufferUsageFlags usage)
 }
 
 // ---- per-frame state -------------------------------------------------------------------------------------------------
-struct Deferred { VkImage img = VK_NULL_HANDLE; VkBuffer buf = VK_NULL_HANDLE; GpuMem mem; std::vector<VkImageView> views; };
+struct Deferred { VkImage img = VK_NULL_HANDLE; VkBuffer buf = VK_NULL_HANDLE; VkPipeline pipe = VK_NULL_HANDLE; GpuMem mem; std::vector<VkImageView> views; };
 struct Frame
 {
     VkCommandPool pool;
@@ -605,9 +606,17 @@ void free_dead(Frame& f)
         for (VkImageView v : d.views) vkDestroyImageView(g_dev, v, nullptr);
         if (d.img) vkDestroyImage(g_dev, d.img, nullptr);
         if (d.buf) vkDestroyBuffer(g_dev, d.buf, nullptr);
+        if (d.pipe) vkDestroyPipeline(g_dev, d.pipe, nullptr);
         gpu_free(d.mem);
     }
     f.dead.clear();
+}
+void defer_pipeline(VkPipeline p)
+{
+    if (!p) return;
+    Deferred d;
+    d.pipe = p;
+    F().dead.push_back(d);
 }
 void forget_constants();
 // submit what is recorded and wait for it: the arenas of this frame are free again (a loading spike that fills them)
@@ -1206,25 +1215,9 @@ VkBlendOp bo(uint32_t v) { return v < 6 ? kBlendOp[v] : VK_BLEND_OP_ADD; }
 VkCompareOp cmp(uint32_t v) { return v >= 1 && v <= 8 ? (VkCompareOp)(v - 1) : VK_COMPARE_OP_ALWAYS; }
 VkStencilOp sop(uint32_t v) { return v >= 1 && v <= 8 ? (VkStencilOp)(v - 1) : VK_STENCIL_OP_KEEP; }
 
-std::unordered_map<std::string, VkPipeline> g_pipes;
-
 VkPipeline pipeline_slow(VkShaderModule vsm, VkShaderModule psm, VLayout* L, VkPrimitiveTopology topo)
 {
-    std::string key;
-    key.reserve(160);
-    char b[160];
-    snprintf(b, sizeof b, "%p|%p|%u|%d|%d|", (void*)vsm, (void*)psm, L->id, topo == VK_PRIMITIVE_TOPOLOGY_POINT_LIST ? 0 :
-             topo <= VK_PRIMITIVE_TOPOLOGY_LINE_STRIP ? 1 : 2, (int)(g_att.depth ? g_depth_format : 0));
-    key += b;
-    for (int i = 0; i < g_att.ncolor; ++i) key += std::to_string((int)g_att.cfmt[i]) + ",";
     bool blend = rs[ALPHABLENDENABLE] != 0;
-    snprintf(b, sizeof b, "|%u:%u,%u,%u,%u,%u,%u,%u|%x,%x,%x,%x", blend, rs[SRCBLEND], rs[DESTBLEND], rs[BLENDOP],
-             rs[SEPARATEALPHABLENDENABLE], rs[SRCBLENDALPHA], rs[DESTBLENDALPHA], rs[BLENDOPALPHA],
-             rs[COLORWRITEENABLE] & 15, rs[COLORWRITEENABLE1] & 15, rs[COLORWRITEENABLE2] & 15, rs[COLORWRITEENABLE3] & 15);
-    key += b;
-    auto it = g_pipes.find(key);
-    if (it != g_pipes.end()) return it->second;
-
     VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
                                              {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
     st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = vsm; st[0].pName = "main";
@@ -1313,13 +1306,12 @@ VkPipeline pipeline_slow(VkShaderModule vsm, VkShaderModule psm, VLayout* L, VkP
         ++g_pipe_compiled;
         g_last_compile = perf_now();
     }
-    g_pipes[key] = p;
     return p;
 }
 
-// The per-draw lookup: a binary key over exactly what pipeline_slow's text key holds, checked against the previous
-// draw's first (consecutive draws mostly share a pipeline) and then a hash map; pipeline_slow builds a new one.
-// Building the text key (snprintf, to_string) and hashing it cost microseconds per draw on the Switch.
+// The per-draw lookup: a binary key over everything pipeline_slow depends on, checked against the previous draw's
+// first (consecutive draws mostly share a pipeline) and then a hash map; pipeline_slow builds a new one.
+// Building a text key (snprintf, to_string) and hashing it cost microseconds per draw on the Switch.
 struct PipeKey
 {
     const void* vsm;
@@ -1337,10 +1329,48 @@ struct BytesHash
         return (size_t)h;
     }
 };
-std::unordered_map<PipeKey, VkPipeline, BytesHash> g_pipes_fast;
+struct PipeEntry { VkPipeline pipe; uint64_t last_use; };
+std::unordered_map<PipeKey, PipeEntry, BytesHash> g_pipes_fast;
 PipeKey g_pk_last;
 VkPipeline g_pk_last_p = VK_NULL_HANDLE;
 bool g_pk_last_ok;
+uint64_t g_pipe_evicted = 0;
+
+// Host heap pressure: every Mesa/Vulkan pipeline object lives in the 992 MB newlib heap next to the NVK device
+// memory and the game's thread stacks, and the game keeps creating pipeline variants as new materials appear. When
+// the heap gets close to its ceiling, retire the least recently used pipelines (the VkPipeline objects only; the
+// pipeline cache and the shader cache keep their data). Their destruction is deferred until the frame's fence so a
+// pipeline referenced by a command buffer in flight is never destroyed under the GPU. The next use rebuilds it from
+// the pipeline cache. This is a safety valve against std::bad_alloc on long sessions, not part of normal play.
+const uint64_t kPipeHeapHighMb = 900, kPipeHeapLowMb = 850;
+void evict_pipelines(const PipeKey& keep)
+{
+    if (fnv_host_heap_used_mb() < kPipeHeapHighMb) return;
+    const uint64_t before = fnv_host_heap_used_mb();
+    int evicted = 0;
+    while (g_pipes_fast.size() > 1)
+    {
+        auto victim = g_pipes_fast.end();
+        for (auto it = g_pipes_fast.begin(); it != g_pipes_fast.end(); ++it)
+        {
+            if (it->first == keep) continue;
+            if (victim == g_pipes_fast.end() || it->second.last_use < victim->second.last_use) victim = it;
+        }
+        if (victim == g_pipes_fast.end()) break;
+        defer_pipeline(victim->second.pipe);
+        g_pipes_fast.erase(victim);
+        ++evicted;
+        ++g_pipe_evicted;
+        if ((evicted & 7) == 0 && fnv_host_heap_used_mb() <= kPipeHeapLowMb) break;
+    }
+    if (evicted)
+    {
+        g_pk_last_ok = false;
+        rlog("[vk] host heap pressure: evicted %d old pipelines (heap %llu -> %llu MB, %zu cached, %llu evicted so far)\n",
+             evicted, (unsigned long long)before, (unsigned long long)fnv_host_heap_used_mb(), g_pipes_fast.size(),
+             (unsigned long long)g_pipe_evicted);
+    }
+}
 
 VkPipeline pipeline(VkShaderModule vsm, VkShaderModule psm, VLayout* L, VkPrimitiveTopology topo)
 {
@@ -1359,11 +1389,21 @@ VkPipeline pipeline(VkShaderModule vsm, VkShaderModule psm, VLayout* L, VkPrimit
     k.blend[7] = rs[BLENDOPALPHA];
     k.wmask[0] = rs[COLORWRITEENABLE] & 15; k.wmask[1] = rs[COLORWRITEENABLE1] & 15;
     k.wmask[2] = rs[COLORWRITEENABLE2] & 15; k.wmask[3] = rs[COLORWRITEENABLE3] & 15;
+    const uint64_t use = g_present_count.load(std::memory_order_relaxed);
     if (g_pk_last_ok && k == g_pk_last) return g_pk_last_p;
     VkPipeline p;
     auto it = g_pipes_fast.find(k);
-    if (it != g_pipes_fast.end()) p = it->second;
-    else p = g_pipes_fast[k] = pipeline_slow(vsm, psm, L, topo);
+    if (it != g_pipes_fast.end())
+    {
+        it->second.last_use = use;
+        p = it->second.pipe;
+    }
+    else
+    {
+        evict_pipelines(k);
+        p = pipeline_slow(vsm, psm, L, topo);
+        g_pipes_fast.emplace(k, PipeEntry{p, use});
+    }
     g_pk_last = k;
     g_pk_last_p = p;
     g_pk_last_ok = true;
@@ -1918,7 +1958,6 @@ void image_barrier(VkImage img, VkImageLayout from, VkImageLayout to, VkAccessFl
 }
 
 D3dRing* g_ring;
-std::atomic<uint64_t> g_present_count;
 
 // FNV_SNAP=300,1200 writes the back buffer of those frames to FNV_SNAP_DIR (default .)/frame_NNNN.png (debugging)
 void write_png(const char* path, const uint8_t* bgra, uint32_t w, uint32_t h, uint32_t pitch)

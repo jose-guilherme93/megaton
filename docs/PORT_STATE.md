@@ -259,6 +259,7 @@ Remaining levers, in order of expected value:
 | Every game thread "SPAWN FAILED" / black screen | `start_thread` only retried sizes ≥ 8 MB after we asked for 2–4 MB | retry down to 1 MB |
 | Overlay toggle crashed the game | one `VkImage` reused for the 960×540 menu and the 480×126 panel; recreation destroyed an image in flight | separate surfaces + deferred destruction |
 | `std::bad_alloc` in the wasteland | host heap at 896 MB with Mesa filling it | 992 MB, window 2176 MB |
+| `std::bad_alloc` on a long `graphics=high` session (2026-12-14) | 16 MB stacks for host-only threads, finished game-thread stacks never joined/freed, and unbounded `VkPipeline` objects in Mesa (~0.2-0.3 MB each) filled the 992 MB host heap | host threads sized 1-4 MB (`watch_boot`/`hang`/`stall`/audio 1 MB, mixer 2 MB, renderer 4 MB); completed thread stacks joined and freed by `watch_boot`; LRU pipeline eviction at 900/850 MB with deferred destruction; bad_alloc now logs host heap use |
 | Freeze/crash on death | guest heap exhausted by 6.5M tiny blocks with 32-byte headers, fragmented to "largest run 0 MB" | size-class slab allocator |
 | Crash walking a known area | slab blocks identified by 16-bit magic + tag; a foreign block matched | four-way consistency check |
 | RenderingInfo.txt `w+b` fails with EIO | unknown; the file is diagnostic only | open issue |
@@ -344,11 +345,16 @@ stall line and the file can be matched. The intro movie (3 s, once) is gone with
 - **Stutter hunting:** the pipeline cache removes compile hitches for pipelines already seen; a first encounter with a
   material still compiles (measured: 18 creations over 50 ms in a warm-cache session, out of 1072 pipelines).
   Remaining sources: cell streaming from the SD (BSA reads) and guest-heap page faults as new pages are touched.
-- **Host heap pressure:** `[memmgr] host heap 969 MB used of 971 MB` after a long session — 99.8 % full. It holds the
-  game's thread stacks, all Vulkan device memory (7 × 64 MB blocks) and Mesa's pipeline state, and it grows with the
-  pipeline count. A `WARNING` line now prints above 95 %. Freeing more means moving Vulkan device memory out of the
-  newlib heap or trimming the per-thread stacks (16 MB today); the guest window cannot shrink (2176 MB is what the DLC
-  master load needs) and the total is 3168 of 3285 MB.
+- **Host heap pressure (fixed 2026-12-14):** `[memmgr] host heap 969 MB used of 971 MB` after a long session — 99.8 %
+  full, and `graphics=high` reached the ceiling sooner (`std::bad_alloc` just after frame 6600 with 8 Vulkan blocks /
+  456 MB and 656 pipelines). It holds the game's thread stacks, all Vulkan device memory (NVK's `memalign`, 8 × 32-64 MB
+  blocks) and Mesa's pipeline state. Three changes keep it below the ceiling: host-only threads no longer get 16 MB
+  stacks (watchdogs/audio 1 MB, mixer 2 MB, renderer 4 MB), finished game-thread stacks are joined and freed by
+  `watch_boot` instead of leaking, and `renderer_vk.cpp` retires the least recently used `VkPipeline` objects when the
+  host heap reaches 900 MB (down to 850 MB), deferring `vkDestroyPipeline` until the frame fence; new use rebuilds
+  from the pipeline cache. The event is logged as `[vk] host heap pressure: evicted ...` and the bad_alloc handler logs
+  host heap use. The guest window cannot shrink (2176 MB is what the DLC master load needs) and the total is 3168 of
+  3285 MB.
 - **RenderingInfo.txt** write fails (`I/O error`) even with full permissions; harmless but unexplained.
 - **Death path:** after the slab fix, the death/menu load should fit; confirm it returns to the menu reliably.
 - **Telemetry menu action:** now writes only the report (no freeze); the full bundle is automatic at exit.
