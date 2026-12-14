@@ -623,10 +623,14 @@ bool install_nsp(const std::string& path, std::string& err)
         return false;
     }
     db_ok = true;
-    if (R_SUCCEEDED(nsInitialize()) && R_SUCCEEDED(nsGetApplicationManagerInterface(&ns_app)))
-        ns_ok = true;
-    else
-        err = "ns service unavailable (will still install, record not updated)";
+    if (R_SUCCEEDED(nsInitialize()))
+    {
+        if (R_SUCCEEDED(nsGetApplicationManagerInterface(&ns_app)))
+            ns_ok = true;
+        else
+            nsExit();
+    }
+    if (!ns_ok) err = "ns service unavailable";
 
     // 1. copy all NCAs into placeholders
     uint64_t total_bytes = 0;
@@ -667,6 +671,14 @@ bool install_nsp(const std::string& path, std::string& err)
         n.registered = true;
     }
     set_progress(MEGATON_UPDATE_INSTALLING, 93);
+    {
+        char m[160];
+        snprintf(m, sizeof m, "installed %u ncas (%llu bytes), title %016llx type %#x version %u", (unsigned)ncas.size(),
+                 (unsigned long long)total_bytes, (unsigned long long)title_id, (unsigned)meta_type, title_version);
+        fnv_host_log("[update] ");
+        fnv_host_log(m);
+        fnv_host_log("\n");
+    }
 
     // 3. collect and remove old meta entries for this title (same title id / meta type)
     std::vector<NcmContentId> old_ids;
@@ -684,15 +696,21 @@ bool install_nsp(const std::string& path, std::string& err)
             keys.resize((size_t)written);
             for (const NcmContentMetaKey& k : keys)
             {
-                NcmContentMetaHeader h{};
+                std::vector<uint8_t> stored(0x400);
                 u64 out_size = 0;
-                if (R_SUCCEEDED(ncmContentMetaDatabaseGet(&db, &k, &out_size, &h, sizeof h)) && out_size >= sizeof h &&
-                    h.content_count <= 64)
+                Result grc = ncmContentMetaDatabaseGet(&db, &k, &out_size, stored.data(), stored.size());
+                if (R_SUCCEEDED(grc) && out_size >= sizeof(NcmContentMetaHeader))
                 {
-                    std::vector<NcmContentInfo> old((size_t)h.content_count);
-                    s32 got = 0;
-                    if (R_SUCCEEDED(ncmContentMetaDatabaseListContentInfo(&db, &got, old.data(), (s32)old.size(), &k, 0)))
-                        for (s32 i = 0; i < got; ++i) old_ids.push_back(old[(size_t)i].content_id);
+                    NcmContentMetaHeader h{};
+                    memcpy(&h, stored.data(), sizeof h);
+                    if (h.content_count <= 64)
+                    {
+                        std::vector<NcmContentInfo> old((size_t)h.content_count);
+                        s32 got = 0;
+                        if (R_SUCCEEDED(
+                                ncmContentMetaDatabaseListContentInfo(&db, &got, old.data(), (s32)old.size(), &k, 0)))
+                            for (s32 i = 0; i < got; ++i) old_ids.push_back(old[(size_t)i].content_id);
+                    }
                 }
                 ncmContentMetaDatabaseRemove(&db, &k);
             }
