@@ -449,6 +449,10 @@ void megaton_input(const MegatonPad& pad)
         {
             g_status.clear();
             refresh_update();
+            // The boot check may have run before the console joined Wi-Fi: retry quietly when the menu opens.
+            if ((g_update.state == MEGATON_UPDATE_ERROR || g_update.state == MEGATON_UPDATE_IDLE) &&
+                g_host.update_action)
+                g_host.update_action();
             if (g_update.state == MEGATON_UPDATE_AVAILABLE) g_sel = kUpdate;
         }
         prev = pad;
