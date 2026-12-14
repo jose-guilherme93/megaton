@@ -1,5 +1,7 @@
 # Megaton — Fallout 3 for the Nintendo Switch 1
 
+[![Listed on PlayPorted](https://playported.com/badge.svg)](https://playported.com/ports/3692-fallout-3/)
+
 Fallout 3 (PC 1.7.0.3) recompiled to native ARM64 and running on the **Nintendo Switch 1** as a homebrew application,
 with Direct3D 9 translated to Vulkan (Mesa NVK) and the game's files read from the SD card.
 
