@@ -309,14 +309,14 @@ void load_settings()
     std::string layouts = "general";                // image layouts: general (safe) | optimal (compressed)
     std::string crash = "on";                        // crash logging: flush the log every frame so a crash keeps its tail
     bool mem_guard = false;                          // the allocator's use-after-free detector (debug only, costs CPU)
-    int fps_limit = 0;                               // present rate cap (0 = off)
+    int fps_limit = 30;                              // present rate cap (default 30: the port is tuned for a flat 30 fps)
     std::string aa = "fxaa";                         // antialiasing of the picture: off | fxaa | fxaa+
     bool skip_intro = true;                          // start at the main menu instead of playing the intro movie
     std::string snap_frames;                         // debugging: frames whose picture is written to screenshots/
     bool mem_trace = false;                          // debugging: sampled allocation sites in the periodic stats
     g_settings = {{"show_fps", "0"},  {"profile", "0"},    {"graphics", "medium"},
                   {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "all"},
-                  {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}, {"fps_limit", "0"},
+                  {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}, {"fps_limit", "30"},
                   {"aa", "fxaa"}, {"intro", "1"},
                   {"snap_frames", ""}, {"mem_trace", "0"}};
     bool stats = false;                              // the stats panel (frame time, GPU, heaps) over the game
@@ -372,8 +372,8 @@ void load_settings()
         {"crash_log", "# crash_log: on (default) flushes megaton.log to the card every frame, so if the game crashes the log\n"
                       "#   keeps the final moments (and any GPU-fault detail) instead of losing the last second. off keeps\n"
                       "#   the once-a-second flush (a few fewer card writes); turn off only once crashes are sorted.\ncrash_log=on\n"},
-        {"fps_limit", "# fps_limit: 0, 30 or 60. Caps the frame rate; a steady 30 looks smoother than the 25-45 the game\n"
-                      "#   swings through in heavy cells, and it saves battery. Also in the in-game menu.\nfps_limit=0\n"},
+        {"fps_limit", "# fps_limit: 0, 30 or 60. Default 30: the port is tuned for a flat 30 fps (33 ms frames); 0 lets\n"
+                      "#   the frame rate swing between 25 and 60 and saves nothing. Also in the in-game menu.\nfps_limit=30\n"},
         {"mem_guard", "# mem_guard: 1 turns on the allocator's use-after-free detector (fills freed blocks with a trap and\n"
                       "#   keeps a 32 MB quarantine, and records the allocation site of every block: useful for diagnostics,\n"
                       "#   several percent of the CPU). 0 (default) is a plain heap.\nmem_guard=0\n"},

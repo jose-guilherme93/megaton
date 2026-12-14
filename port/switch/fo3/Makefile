@@ -24,9 +24,9 @@ include $(DEVKITPRO)/libnx/switch_rules
 
 APP_TITLE	:=	Megaton (Fallout 3)
 APP_AUTHOR	:=	jose-guilherme93
-APP_VERSION	:=	0.1
+APP_VERSION	:=	0.2
 # Release tag this build reports to the self-update check (megaton_updater.cpp); bump with each release.
-VERSION_TAG	?=	v0.1-alpha
+VERSION_TAG	?=	v0.2-alpha
 TARGET		:=	fo3
 BUILD		:=	build
 INCLUDES	:=

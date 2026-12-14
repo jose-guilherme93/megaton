@@ -22,7 +22,7 @@
 #include "pal.h"
 
 #ifndef MEGATON_VERSION_TAG
-#define MEGATON_VERSION_TAG "v0.1-alpha"
+#define MEGATON_VERSION_TAG "v0.2-alpha"
 #endif
 
 #define MEGATON_RELEASE_API "https://api.github.com/repos/jose-guilherme93/megaton/releases/latest"

@@ -2,137 +2,136 @@
 
 [![Listed on PlayPorted](https://playported.com/badge.svg)](https://playported.com/ports/3692-fallout-3/)
 
-Fallout 3 (PC 1.7.0.3) recompiled to native ARM64 and running on the **Nintendo Switch 1** as a homebrew application,
-with Direct3D 9 translated to Vulkan (Mesa NVK) and the game's files read from the SD card.
+Fallout 3 (PC 1.7.0.3) recompiled to native ARM64 and running on the **Nintendo Switch 1** as an installable homebrew
+application (NSP), with Direct3D 9 translated to Vulkan (Mesa NVK) and the game's data read from the SD card.
 
-**This project ships no game files.** The repository holds the recompiler platform layer, the console host and the
-packaging scripts; the releases hold the installer (NSP). Your own copy of Fallout 3 is what makes it run — the setup
-script puts it in place, and after that everything is automatic.
+> **Status: playable at a locked 30 fps.** Boot, main menu, character creation, Vault 101, the Capital Wasteland, quests,
+> combat, dialogue, death/reload, PC and port saves all work on hardware. The port is tuned for **30 fps (33 ms frames)**
+> at stock clocks; the fresh-install default is `graphics=medium` with `fps_limit=30`. Short hitches can still happen
+> while the SD card streams a new cell or writes a save, and the far corners of the map and the DLC areas are not yet
+> verified end to end.
 
-> Status: **playable alpha**. The whole game loop works — boot, main menu, character creation, Vault 101, quests, combat,
-> dying and reloading, and saves made on the PC or in the port — and it holds a steady **30 fps (33 ms frames) at the
-> stock handheld clocks**. Not every corner of the map has been visited yet, so a crash-free run through the whole
-> Capital Wasteland is still unproven (see [Current state](#current-state)).
+**This project ships no game files.** The releases contain only the installer (`fo3.nsp`). You need your own legal copy
+of Fallout 3 GOTY (PC 1.7.0.3, patched with the Fallout Anniversary Patcher) on the SD card.
 
-## Download and install
+## What you need
 
-1. **Install the app:** take `fo3.nsp` from the [latest release](https://github.com/jose-guilherme93/megaton/releases/latest) and install it with DBI, Goldleaf
-   or any NSP installer (Atmosphère with sigpatches). Title ID `0100000000ff3000`.
-2. **Put your game files on the SD card:** you need a Fallout 3 GOTY install (Steam or GOG) patched to **1.7.0.3** in place (the
-   Fallout Anniversary Patcher rewrites `Fallout3.exe`; if your patched file is somewhere else, pass `EXE=`). Then:
+- A Nintendo Switch 1 with **Atmosphère + sigpatches** (homebrew NSPs need sigpatches to install and run).
+- An NSP installer such as **DBI** (Goldleaf or another installer also works).
+- A **microSD card of 10 GB or more** (the game data is about 8.7 GB).
+- A PC with the **Fallout 3 GOTY 1.7.0.3** install patched by the **Fallout Anniversary Patcher** (the port is bound to
+  that exact executable; `stage_sd.sh` checks its SHA-256 and refuses anything else).
+- Internet on the Switch only for the in-launcher **Update NSP** feature (optional; you can always update manually from
+  GitHub).
+
+## Install and run (step by step)
+
+1. **Install the app on the Switch.** Download `fo3.nsp` from the
+   [latest release](https://github.com/jose-guilherme93/megaton/releases/latest), put the Switch in DBI's MTP mode (or
+   copy the NSP to the SD card) and install `fo3.nsp` with DBI, Goldleaf or any NSP installer. Title ID
+   `0100000000ff3000`. Installing the NSP does **not** include the game files.
+
+2. **Copy your own game files to the SD card.** On the PC, clone this repository and run the staging script. It copies
+   your patched `Fallout3.exe`, the INI presets (`Fallout_default.ini`, `Low.ini`, `Medium.ini`, `High.ini`,
+   `VeryHigh.ini`) and the whole `Data/` folder to `sdmc:/switch/megaton/`, verifying every file byte by byte.
+
+   With the Switch in DBI MTP mode:
 
    ```sh
    tools/switch/stage_sd.sh "/path/to/Fallout 3 goty" "mtp:/DBI MTP Responder/1: Cartão SD/switch/megaton"
    ```
 
-   That copies the patched `Fallout3.exe`, the INI presets and the whole `Data/` folder to `sdmc:/switch/megaton/` and
-   verifies every file byte by byte (the card is known to truncate large writes silently). With the card mounted on the
-   PC, pass its path instead of the MTP location. The script also copies the NRO, so hbmenu can start it too.
+   With the SD card mounted on the PC, pass the folder path instead:
 
-   The folder then looks like this:
+   ```sh
+   tools/switch/stage_sd.sh "/path/to/Fallout 3 goty" /media/$USER/SDCARD/switch/megaton
+   ```
+
+   If your patched executable is in a different place, pass `EXE=/path/to/Fallout3.exe` before the script. The script
+   also copies the NRO for hbmenu users. The folder must end up like this:
 
    ```
    sdmc:/switch/megaton/
-     Fallout3.exe              the patched 1.7.0.3 (sha256 03cf5ada…ad29107)
+     Fallout3.exe              the patched 1.7.0.3
      Fallout_default.ini  Low.ini  Medium.ini  High.ini  VeryHigh.ini
-     Data/                     Fallout3.esm, the .bsa archives, Shaders/, Video/, Music/
+     Data/                     Fallout3.esm, the .bsa archives, Shaders/, Video/, Music/, DLC files...
      megaton.nro               optional, for hbmenu
    ```
 
-3. **Start Megaton from the home menu.** The first start writes `megaton.ini` and `megaton.log` next to the game files.
-   A 10 GB SD card is enough (the game data is about 8.7 GB).
+   Do **not** copy only `Fallout3.exe`: the `Data/` folder with your `.bsa` and `.esm` files is required.
 
-The setup only has to be done once. New releases of the NSP do not touch the game files.
+3. **Start Megaton from the Switch home menu.** The first start creates `megaton.ini` and `megaton.log` in
+   `sdmc:/switch/megaton/`, and the first boot compiles shaders/pipelines (the game may take a while before the main
+   menu). Later boots reuse `sdmc:/switch/megaton/mesa-cache/` and are faster.
+
+4. **Use the in-game menu / launcher.** While the game is running, press **L + R + D-pad Up** to open it. Press **B** or
+   the same combo to close it.
+
+   - **Update NSP** — checks the latest GitHub release at boot. When a newer release exists, a banner appears at the top
+     of the launcher; select **Update NSP** and press **A** to download `fo3.nsp`, install it over the current title and
+     restart. With no update it shows **UP TO DATE**; **A** re-checks on demand. This needs the console connected to
+     Wi-Fi/internet and the NSP installed on the **SD card**. If Wi-Fi is off, connect it and press **A** again; the
+     banner shows the error reason.
+   - **FPS counter**, **Stats overlay** — on/off diagnostics.
+   - **Frame limit** — off / **30** / 60. **30 is the default and recommended setting** for a flat 30 fps.
+   - **Antialiasing** — off / FXAA / FXAA + sharpening.
+   - **Skip intro** — on by default.
+   - **Graphics preset** — low / medium / **high** / ultra. Applies at the next start. Default is **medium** (best
+     balance for 30 fps); **high** and **ultra** also run but do more CPU work.
+   - **Take screenshot**, **Save telemetry**, **Quit to home menu**.
+
+5. **Updating manually (fallback).** If the console is offline or you prefer DBI: download the new `fo3.nsp` from the
+   [latest release](https://github.com/jose-guilherme93/megaton/releases/latest) and install it over the old one. Your
+   saves and `sdmc:/switch/megaton/` game files are kept.
+
+## Saves, mods and DLC
+
+- Saves made in the port always match the installed files.
+- Saves from a PC install with mods need the same `.esm`/`.esp` files copied to `sdmc:/switch/megaton/Data/`. The port
+  scans `Data/` at startup and builds `plugins.txt` automatically; a save loaded without its plugins can run badly or
+  loop on death.
+- DLC files (`.esm`, `.bsa`, `Data/DLC...`) from GOTY must also be present in `Data/`.
+
+## Troubleshooting
+
+| Problem | What to do |
+| --- | --- |
+| Game does not start / black screen | Check that `sdmc:/switch/megaton/Fallout3.exe`, `Fallout_default.ini` and the full `Data/` folder exist (run `tools/switch/stage_sd.sh` again). |
+| "wrong executable" during setup | Use the exact 1.7.0.3 `Fallout3.exe` patched with the Fallout Anniversary Patcher. |
+| Update shows `no internet connection` | Connect the Switch to Wi-Fi, open the launcher and press **A** on **Update NSP** again. The boot check also waits a few seconds for Wi-Fi. |
+| Still slow after the first walk | Let the shader cache compile once; keep **Graphics preset = medium** and **Frame limit = 30**; a slow SD card can cause streaming hitches. |
+| Bug report | In the launcher use **Save telemetry**, then send the newest `sdmc:/switch/megaton/telemetry/<date-time>/` folder (or `megaton.log`) with a description. |
 
 ## Current state
 
-What works today, tested on hardware:
+Tested on Switch 1 hardware:
 
 | Area | State |
 | --- | --- |
 | Boot and startup | ✅ main menu in ~23 s at 1280×720 (Vulkan/NVK, audio 48 kHz) |
-| Gameplay | ✅ new game, character creation, Vault 101, the Capital Wasteland, quests, combat and dialogue |
-| Saves | ✅ saves made on the PC (1.7.0.3) and saves made in the port; the port writes them the safe way (temp file + `.bak`) |
-| Dying | ✅ death and reload of the last save, as long as the save's plugins are installed (see the note below) |
-| Performance, handheld clocks (1020/384/1331 MHz) | ✅ **30 fps with 33 ms frames** in the open world and its towns |
-| Performance, maximum clocks (1785/921/1600 MHz) | 60 fps in interiors and light scenes, 30–50 in heavy ones |
-| Rendering | ✅ D3D9 → Vulkan: shaders translated with vkd3d-shader, textures, movies, FXAA antialiasing |
-| Game data | ✅ all six retail archives plus the DLC ones open and decode entries correctly |
-| In-game menu | ✅ frame limit, antialiasing, graphics preset, screenshot, telemetry, exit (L + R + D-pad up) |
-| **Not verified yet** | the whole map: the far corners of the wasteland and the DLC areas (Point Lookout, The Pitt, Anchorage, Broken Steel, Zeta) have not each been played end to end, so a crash out there is still possible |
+| Gameplay | ✅ new game, character creation, Vault 101, Capital Wasteland, quests, combat, dialogue |
+| Performance | ✅ **locked 30 fps (33 ms frames), default `fps_limit=30`**, `graphics=medium`; `high` also runs, at more CPU cost |
+| Saves | ✅ PC (1.7.0.3) and port saves; safe writes and `.bak` recovery |
+| Menu / updater | ✅ in-game launcher, self-update from GitHub releases with an update banner |
+| Rendering | ✅ D3D9 → Vulkan via vkd3d-shader, textures, movies, FXAA |
+| Game data | ✅ all six retail archives plus DLC archives open and decode |
+| Not verified yet | every corner of the map and all DLC areas played end to end; crash-free completion is still being confirmed |
 
-The 30 fps figure is the target the port is tuned for: the recompiled x86 runs on one Cortex-A57 at 1020 MHz and the
-renderer spends 80–90 % of the frame waiting for it, so the frame limit keeps the frame time flat at 33 ms instead of
-letting it swing between 25 and 60. Raising the clocks to the maximum buys 60 fps in interiors and in light exterior
-scenes, and costs battery.
+The 30 fps figure is the tuning target: the recompiled x86 runs on one Cortex-A57 at 1020 MHz and the GPU usually waits
+on the CPU, so the frame limiter keeps the frame time flat at 33 ms. Raising clocks to maximum buys 60 fps indoors and in
+light scenes but costs battery.
 
-### Saves and mods
+Known limits:
 
-A save remembers the plugins it was made with. Loading one whose plugins are not in `Data/` leaves thousands of
-references unresolved — the game still runs, but badly (slower, and dying in such a save can send the script engine into
-a loop). So:
-
-- Saves made **in the port** always match what is installed.
-- Saves from a PC install with mods (`Unofficial Fallout 3 Patch.esm`, `IMPACT.esp`, …) need those files copied into
-  `sdmc:/switch/megaton/Data/` too. The port scans `Data/` on every start and adds any `.esm`/`.esp` it finds to
-  `plugins.txt` (masters first, in the GOTY order), so copying the files is enough.
-
-Known limitations:
-
-- It needs the **exact** 1.7.0.3 patched executable (the recompiled code is bound to that binary); the setup script
-  verifies its SHA-256 and refuses anything else.
-- The Switch 1 gets ~3.2 GB for the process: a 2.1 GB guest window plus a ~1 GB fixed host heap. Texture memory and the
-  game's own allocator are the tightest resources, which is why the default preset is `medium`.
-- Boot is CPU bound (the game's startup code is a lot of x86 straight-line code recompiled to AArch64), and the opening
-  slides are the loading screen — there is nothing to skip there, only time to win back.
-- `RendererInfo.txt` is written with `w+b` and fails on the SD card (the file is diagnostic only).
-- If a freeze ever spirals into a runaway allocation, the port now says so in the log and leaves cleanly after a minute
-  instead of locking the console.
-
-## Next steps
-
-1. **Play the rest of the map**: the DLC areas and the far corners, looking for crashes (that is the largest unknown).
-2. Performance: the frame time is flat at 30; the next gain is the recompiled code itself (flag liveness in the
-   recompiler, or native replacements for the hottest functions).
-3. Shorter boot: measure what the ~23 s is spent on and cut it.
-4. Texture-memory tuning in the Vulkan renderer (avoid the "out of video memory for a <w>x<h> texture" path).
-5. Save/load hardening: a warning when a save's plugins are missing, instead of a slow, unstable load.
-
-## The in-game menu (the launcher)
-
-Press **L + R + D-pad up** while the game runs. The game keeps running behind it; the menu takes the pad until you close
-it with **B** or the same combo.
-
-- **Resume game**
-- **Update NSP** — the launcher checks the latest GitHub release when the game starts. If there is a newer tag than
-  the one this build was compiled with (`VERSION_TAG` in `port/switch/fo3/Makefile`), a banner appears at the top of
-  the launcher; select **Update NSP** and press **A** to download `fo3.nsp`, install it over the current title and
-  restart. With no update available the item re-checks on demand. Requires internet and the NSP installed on the SD card
-  (with Atmosphère + sigpatches, as for any NSP install)
-- **FPS counter** — on/off, saved to `megaton.ini`
-- **Stats overlay** — frame time, the worst frame of the last two seconds, GPU time, draws, memory, clocks, shader cache
-- **Frame limit** — off / 30 / 60 (30 is what keeps the frame time flat)
-- **Antialiasing** — off / FXAA / FXAA + sharpening
-- **Skip intro** — on by default; the intro movie is disabled and the load goes straight to the menu
-- **Graphics preset** — low / medium / high / ultra (saved; applies on the next start)
-- **Take screenshot** — `sdmc:/switch/megaton/screenshots/shot_NNNN.png`
-- **Save telemetry** — one folder per press under `sdmc:/switch/megaton/telemetry/<date-time>/` with the log, the
-  settings, a memory/firmware report and the hang log
-- **Quit to home menu** — asks for a second press (unsaved progress is lost)
-
-Megaton antialiases the picture with FXAA (the game's Direct3D 9 settings have no AA of their own); the in-game menu
-switches it between off, FXAA and FXAA + sharpening.
-
-The first boot after installing a build **compiles the game's shaders and pipelines** (the stats panel says
-`COMPILING SHADER` / `FIRST RUN`). They are cached in `sdmc:/switch/megaton/mesa-cache/`, so later boots reuse them and
-the hitches go away. Deleting that folder forces a full recompile.
-
-Telemetry stays on your SD card; nothing is uploaded by Megaton. When something goes wrong, send the newest
-`telemetry/<date-time>/` folder (or just `megaton.log`) with a short description — that is what makes the fixes possible.
+- The exact 1.7.0.3 patched executable is required (the recompiled code is bound to that binary).
+- The Switch 1 process budget is ~3.2 GB (2.1 GB guest window + ~1 GB host heap); texture memory and the guest
+  allocator are the tightest resources.
+- Very slow SD cards and large save writes can still cause brief hitches; BSA read-ahead and a smoother limiter reduce
+  them.
 
 ## Building from source
 
-The recompiled code is generated from the executable; you need the same 1.7.0.3 patched `Fallout3.exe` and the Switch 1
+The recompiled code is generated from the executable; you need the same patched 1.7.0.3 `Fallout3.exe` and the Switch 1
 toolchain image (`ghcr.io/danfromtico/switch-dev`).
 
 ```sh
@@ -147,32 +146,25 @@ sh tools/switch/build_hacbrewpack.sh              # once: hacBrewPack into local
 sh tools/switch/make_nsp.sh                       # -> dist/fo3.nsp
 ```
 
-The first build compiles 64 shards plus the platform layer and takes a while; keep `-j6` and 1–2 GB of RAM per job free.
-Details of the target are in `port/switch/fo3/Makefile`.
+For a release, bump `VERSION_TAG` in `port/switch/fo3/Makefile` (it is compared with the GitHub release tag by the
+self-update check) and attach `dist/fo3.nsp` to the new GitHub release.
 
 ## How it works
 
-- The x86 executable is lifted function by function (`tools/recomp.py`) and compiled to AArch64; there is no emulator and
-  no JIT.
-- `port/recomp/pal_*.cpp` stands in for Windows: the kernel, file system, DirectSound, DirectInput, COM; `pal_d3d9.cpp`
-  turns D3D9 calls into a command ring that `renderer_vk.cpp` replays on Vulkan with the game's own shaders.
-- `port/recomp/host_posix.cpp` (Switch form) owns the guest address space: a 2 GB window carved out of the libnx heap at
-  startup, with the exe at its original addresses.
-- `port/recomp/host_window_switch.cpp` is the console: display window (`VK_NN_vi_surface`), audout, controller, CPU clock,
-  `megaton.ini`, and the menu's actions.
-- `port/recomp/megaton_ui.cpp` draws the menu; the renderer blits it over the swapchain.
-
-## Project notes
-
-The port's working memory — memory model, clocks, settings, build/install workflow, measurement playbook, performance
-numbers, bug history and next steps — is in [`docs/PORT_STATE.md`](docs/PORT_STATE.md).
+- The x86 executable is lifted function by function (`tools/recomp.py`) and compiled to AArch64; there is no emulator or
+  JIT.
+- `port/recomp/pal_*.cpp` stands in for Windows: kernel, file system, DirectSound, DirectInput, COM; `pal_d3d9.cpp` turns
+  D3D9 calls into a command ring that `renderer_vk.cpp` replays on Vulkan with the game's own shaders.
+- `port/recomp/host_posix.cpp` owns the guest address space (a 2176 MB window carved out of the libnx heap).
+- `port/recomp/host_window_switch.cpp` is the console layer: display window, audio, controller, clocks, settings,
+  telemetry. `megaton_ui.cpp` draws the launcher; `megaton_updater.cpp` does the GitHub check/download/NCM install.
+- Working notes, hardware measurements and history are in [`docs/PORT_STATE.md`](docs/PORT_STATE.md).
 
 ## Credits
 
-Megaton is built on [fo3Ounce](https://github.com/Bugel/fo3Ounce) (the Switch 2 port) and
-[fnvOunce](https://github.com/Bugel/fnvOunce), which build on
-[f3_decomp](https://github.com/momusdigital/f3_decomp), the community decompilation of Fallout 3, and
-[fnv_decomp](https://github.com/momusdigital/fnv_decomp). Vulkan translation uses
+Megaton is built on [fo3Ounce](https://github.com/Bugel/fo3Ounce) and [fnvOunce](https://github.com/Bugel/fnvOunce),
+which build on [f3_decomp](https://github.com/momusdigital/f3_decomp) and
+[fnv_decomp](https://github.com/momusdigital/fnv_decomp). Vulkan shader translation uses
 [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d); packaging uses
 [hacBrewPack](https://github.com/rlaphoenix/hacBrewPack).
 
@@ -183,20 +175,85 @@ License: see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 ---
 
-## Português (instalação rápida)
+## Português — como jogar (passo a passo)
 
-1. Instale `fo3.nsp` da [última release](https://github.com/jose-guilherme93/megaton/releases/latest) com o DBI (precisa de Atmosphère + sigpatches).
-2. Copie **o seu** Fallout 3 GOTY 1.7.0.3 (patcheado com o Fallout Anniversary Patcher) para o cartão:
+**Estado: jogável a 30 fps travados.** O jogo roda no Nintendo Switch 1 como NSP homebrew, com os arquivos do seu
+Fallout 3 no cartão SD. A instalação nova já vem com `graphics=medium` e `fps_limit=30` por padrão; o menu do launcher
+permite mudar o preset e o limite. Pode haver engasgos curtos quando o SD carrega uma célula nova ou grava um save, e o
+mapa inteiro/DLCs ainda não foram testados de ponta a ponta.
+
+### O que você precisa
+
+- Switch 1 com **Atmosphère + sigpatches**.
+- Um instalador de NSP, como o **DBI** (ou Goldleaf).
+- **Cartão microSD de 10 GB ou mais** (os dados do jogo ocupam cerca de 8,7 GB).
+- Seu **Fallout 3 GOTY 1.7.0.3** (Steam/GOG) **patcheado com o Fallout Anniversary Patcher**. O port exige exatamente
+  esse executável; o script confere o SHA-256 e recusa qualquer outro.
+- Internet no Switch apenas para o **Update NSP** pelo launcher (opcional; dá para atualizar manualmente pelo GitHub).
+
+### Instalação
+
+1. **Instale o NSP:** baixe `fo3.nsp` da [última release](https://github.com/jose-guilherme93/megaton/releases/latest)
+   e instale pelo DBI (MTP ou cartão SD), Goldleaf ou outro instalador. Title ID: `0100000000ff3000`. O NSP contém só o
+   aplicativo — não contém os arquivos do Fallout 3.
+
+2. **Copie os arquivos do jogo para o cartão SD.** No PC, clone este repositório e rode:
 
    ```sh
    tools/switch/stage_sd.sh "/caminho/Fallout 3 goty" "mtp:/DBI MTP Responder/1: Cartão SD/switch/megaton"
    ```
 
-   O script valida o executável, copia o `Data/` inteiro e confere cada arquivo byte a byte.
-3. Abra **Megaton** no menu inicial do console. Dentro do jogo, **L + R + direcional para cima** abre o menu do launcher
-   (FPS, preset gráfico, screenshot, telemetria, **Update NSP** e sair). Quando sair uma release mais nova no GitHub, um
-   banner de atualização aparece no topo do launcher; selecione **Update NSP** e aperte **A** para baixar, instalar e
-   reiniciar. O NSP precisa estar instalado no cartão SD e o console com internet.
+   Se o cartão estiver montado no PC, troque o segundo argumento pelo caminho da pasta (ex.:
+   `/media/$USER/SDCARD/switch/megaton`). Se o `Fallout3.exe` patcheado estiver em outro lugar, passe
+   `EXE=/caminho/Fallout3.exe`. O script copia o executável, os INIs (`Fallout_default.ini`, `Low.ini`, `Medium.ini`,
+   `High.ini`, `VeryHigh.ini`) e a pasta `Data/` inteira, conferindo cada arquivo byte a byte.
 
-A pasta `sdmc:/switch/megaton/` é criada pelo script; o NSP não contém arquivos do jogo. Para reportar problemas, envie a
-pasta mais recente de `sdmc:/switch/megaton/telemetry/`.
+   No cartão precisa existir:
+
+   ```
+   sdmc:/switch/megaton/
+     Fallout3.exe
+     Fallout_default.ini  Low.ini  Medium.ini  High.ini  VeryHigh.ini
+     Data/                     Fallout3.esm, os .bsa, Shaders/, Video/, Music/, DLCs...
+     megaton.nro               opcional, para abrir pelo hbmenu
+   ```
+
+   Copiar só o `Fallout3.exe` não funciona: a pasta `Data/` com os `.bsa` e `.esm` do seu jogo é obrigatória.
+
+3. **Abra o Megaton no menu inicial do Switch.** Na primeira vez ele cria `megaton.ini` e `megaton.log` em
+   `sdmc:/switch/megaton/` e compila shaders/pipelines (a primeira carga demora mais). Depois usa o cache em
+   `sdmc:/switch/megaton/mesa-cache/`.
+
+4. **Menu do launcher:** dentro do jogo, aperte **L + R + direcional para cima**. Feche com **B** ou o mesmo combo.
+
+   - **Update NSP** — verifica a última release do GitHub ao iniciar o jogo. Se houver uma release mais nova, aparece um
+     banner no topo do launcher; selecione **Update NSP** e aperte **A** para baixar o `fo3.nsp`, instalar por cima e
+     reiniciar. Se estiver em dia, mostra **UP TO DATE**; **A** força uma nova checagem. Precisa de Wi-Fi/internet no
+     console e do NSP instalado no **cartão SD** (Atmosphère + sigpatches). Se estiver sem internet, conecte o Wi-Fi e
+     aperte **A** de novo — o banner mostra o motivo do erro.
+   - **Frame limit** — deixe em **30** (já é o padrão) para ficar travado em 30 fps.
+   - **Graphics preset** — padrão **medium** (melhor equilíbrio para 30 fps); **high** e **ultra** funcionam, mas exigem
+     mais da CPU.
+   - **FPS counter**, **Stats overlay**, **Antialiasing**, **Skip intro**, **Take screenshot**, **Save telemetry**,
+     **Quit to home menu**.
+
+5. **Atualização manual (se preferir ou estiver sem internet):** baixe o `fo3.nsp` novo da
+   [última release](https://github.com/jose-guilherme93/megaton/releases/latest) e instale por cima pelo DBI. Seus saves e
+   a pasta `sdmc:/switch/megaton/` são preservados.
+
+### Saves, mods e DLCs
+
+- Saves feitos no port funcionam direto.
+- Saves de PC com mods precisam dos mesmos `.esm`/`.esp` copiados para `sdmc:/switch/megaton/Data/`; o port monta o
+  `plugins.txt` sozinho. Carregar um save sem os plugins pode deixar o jogo lento ou travar na morte.
+- Os arquivos de DLC do GOTY (`.esm`, `.bsa`, `Data/DLC...`) também precisam estar em `Data/`.
+
+### Problemas comuns
+
+| Problema | Solução |
+| --- | --- |
+| Não abre / tela preta | Confira `sdmc:/switch/megaton/Fallout3.exe`, `Fallout_default.ini` e a pasta `Data/` completa; rode o `stage_sd.sh` de novo. |
+| Script recusa o executável | Use o `Fallout3.exe` 1.7.0.3 exato, patcheado com o Fallout Anniversary Patcher. |
+| Update diz `no internet connection` | Conecte o Switch no Wi-Fi, abra o launcher e aperte **A** em **Update NSP** de novo. |
+| Ainda com engasgos | Deixe o cache de shaders compilar na primeira vez; mantenha **Frame limit = 30** e **Graphics preset = medium**; cartões SD lentos podem causar engasgos ao carregar células. |
+| Reportar bug | Use **Save telemetry** no launcher e envie a pasta mais recente `sdmc:/switch/megaton/telemetry/<data-hora>/` (ou o `megaton.log`) com uma descrição. |

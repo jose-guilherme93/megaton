@@ -5,17 +5,18 @@ It is written for whoever continues the work (including future me). Numbers here
 
 ---
 
-## 0. Where the port stands (2026-12-13)
+## 0. Where the port stands (2026-12-14)
 
-**Playable.** Boot → main menu → character creation → Vault 101 → Capital Wasteland, quests, combat, dialogue, death and
-reload, and saves from both the PC and the port. It runs at a **steady 30 fps (33 ms frames) at stock handheld clocks**
-(1020/384/1331) with `fps_limit=30`; at maximum clocks (1785/921/1600) it reaches **60 fps in interiors and light
-exteriors**, 30–50 in heavy urban cells. FXAA antialiasing, a pipeline/shader cache, an in-game menu and telemetry are
-in.
+**Playable at a locked 30 fps.** Boot → main menu → character creation → Vault 101 → Capital Wasteland, quests, combat,
+dialogue, death and reload, and saves from both the PC and the port. Fresh installs default to **`graphics=medium` and
+`fps_limit=30`** (33 ms frames) at stock clocks (1020/384/1331); `high` also works, and maximum clocks
+(1785/921/1600) reach **60 fps in interiors and light exteriors**, 30–50 in heavy urban cells. FXAA antialiasing, a
+pipeline/shader cache, an in-game launcher with **self-update from GitHub releases**, and telemetry are in.
 
 **What is not known yet:** that the *whole* game is crash-free. The far corners of the map and the five DLC areas have
-not each been played end to end. Everything below is what has been measured; a crash report from anywhere is the
-useful next contribution.
+not each been played end to end. Slow SD streaming and autosaves can still cause short hitches (see section 10);
+`[perf]` now logs the max frame time and counts over 40/60 ms to track them. A crash report or telemetry bundle from
+anywhere is the useful next contribution.
 
 ## 1. Goal and constraints
 
@@ -35,12 +36,14 @@ useful next contribution.
 
 - Repository: `jose-guilherme93/megaton` (independent, not a fork; history starts from `Bugel/fo3Ounce` upstream).
 - `origin` = the GitHub repo above, `upstream` = `https://github.com/Bugel/fo3Ounce` (Switch 2 base port).
-- Release `v0.1-alpha` carries `fo3.nsp` (title ID `0100000000ff3000`).
+- Release `v0.2-alpha` carries `fo3.nsp` (title ID `0100000000ff3000`); `v0.1-alpha` was the first public alpha.
 - Self-update: on boot the launcher checks `releases/latest` and compares its `tag_name` with the build's
-  `VERSION_TAG` (`port/switch/fo3/Makefile`, default `v0.1-alpha`; **bump it in each release**). `fo3.nsp` is
+  `VERSION_TAG` (`port/switch/fo3/Makefile`, default `v0.2-alpha`; **bump it in each release**). `fo3.nsp` is
   downloaded to `sdmc:/switch/megaton/update/` and installed over the running title through NCM/NS (same SD
   storage, CNMT decrypted with the console keys via `spl`, no ticket needed for the homebrew NSP); then reboots.
-  The old version's NCAs are removed after the new record is committed.
+  The old version's NCAs are removed after the new record is committed. The checker waits for `nifm` internet status
+  (6 s on boot, no wait on manual retry), reports offline explicitly, never logs while holding its UI mutex, and the
+  launcher retries once when opened after a failed boot check. Requires Wi-Fi and the NSP on the SD card.
 - PlayPorted (`playported.com/ports/3692-fallout-3/`) indexed the repo automatically (it crawls GitHub topics/releases);
   nobody submitted it. The listing can be claimed with GitHub login to fix its "Not playable yet" status.
 
@@ -54,7 +57,7 @@ port/recomp/
   megaton_ui.*          the in-game menu and stats panel (drawn with a 5x7 font, blitted by the renderer)
   megaton_updater.*     self-update: GitHub latest-release check (libcurl), NSP download, NCM/NS install, reboot
   pal_kernel.cpp        Win32 kernel + files + threads + sync primitives
-  pal_fs_std.cpp        stdio file backend used by pal_kernel (case-insensitive cache, saves)
+  pal_fs_std.cpp        stdio file backend used by pal_kernel (case-insensitive cache, saves, 512 KB .bsa read-ahead)
   pal_d3d9.cpp          D3D9 -> command ring, textures/buffers/shaders/state
   renderer_vk.cpp       Vulkan renderer: consumes the ring, translates shaders with vkd3d-shader, draws
   pal_dsound.cpp, pal_user.cpp, pal_input.cpp, pal_start.cpp, pal_bink.cpp, pal_d3dx.cpp, pal_dshow.cpp
@@ -125,8 +128,9 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
 
 ## 6. Menu, overlays, telemetry, logs
 
-- **In-game menu:** `L + R + D-pad up`. Items: Resume, FPS counter, Stats overlay, Frame limit (off/30/60),
-  Antialiasing (off/FXAA/FXAA+sharp), Graphics preset, Screenshot, Save telemetry, Quit (double press). While open the
+- **In-game menu:** `L + R + D-pad up`. Items: Resume, **Update NSP** (GitHub release check, update banner,
+  download + NCM/NS install + reboot), FPS counter, Stats overlay, Frame limit (off/30/60, default 30), Antialiasing
+  (off/FXAA/FXAA+sharp), Skip intro, Graphics preset, Screenshot, Save telemetry, Quit (double press). While open the
   game receives neutral pad input.
 - **Antialiasing:** the game asks D3D9 for no multisampling, so its edges are hard. The renderer runs **FXAA** as one
   fullscreen pass on the finished picture (`port/recomp/shaders/fxaa.frag`, compiled to SPIR-V by
@@ -170,7 +174,7 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
 | `crash_log` | on | flush the log every frame so a crash keeps its tail |
 | `stats` | 0 | the stats panel |
 | `mem_guard` | 0 | the allocator's use-after-free detector |
-| `fps_limit` | 0 | 0/30/60 present-rate cap (an absolute deadline, spun for the last millisecond) |
+| `fps_limit` | 30 | 0/30/60 present-rate cap (default 30; absolute deadline, 1 ms sleeps and a short final spin) |
 | `aa` | fxaa | off / fxaa / fxaa+: antialiasing of the finished picture (the game has none) |
 | `intro` | 1 | 1 skips the intro movie and starts at the main menu, 0 plays it. Applies at the next start |
 | `cpu_mhz` `gpu_mhz` `emc_mhz` | 1020 / 0 / 1600 | clocks (0 = mode maximum) |
@@ -226,7 +230,7 @@ Measured (handheld clocks, 1020/384/1331):
 | Open world, graphics=low | 47–50 | ~21 ms; CPU-bound, GPU ~9–13 ms |
 | Megaton saloon (NPCs) | ~25 at ultra, ~30 at medium | AI + lights + shadows |
 | graphics=ultra, open world | ~30 with dips to 25 | ultra adds ~17 ms of CPU (shadows/LOD/water/decals) |
-| graphics=medium, `fps_limit=30`, open world | 27–32 steady | GPU busy 13–17 ms; renderer waits for the game 76–78 % |
+| graphics=medium, `fps_limit=30`, open world | **30 locked (33 ms)** | fresh-install default; GPU busy 13–17 ms; renderer mostly waits for the game |
 
 The renderer waits for the game 80–90 % of the time: **the wall is the recompiled x86 on one A57 core**, not the GPU.
 The platform layer is ~10 % of the frame; the rest is the game's own code (scene graph, culling, animation, AI, draw
@@ -348,9 +352,14 @@ stall line and the file can be matched. The intro movie (3 s, once) is gone with
   `filtering WxH into WxH` line), so the question is whether the effect is strong enough at 720p; take two screenshots,
   `aa=off` and `aa=fxaa`, at the same spot to compare pixel by pixel.
 
-- **Stutter hunting:** the pipeline cache removes compile hitches for pipelines already seen; a first encounter with a
-  material still compiles (measured: 18 creations over 50 ms in a warm-cache session, out of 1072 pipelines).
-  Remaining sources: cell streaming from the SD (BSA reads) and guest-heap page faults as new pages are touched.
+- **Stutter hunting (2026-12-14):** the pipeline cache removes compile hitches for pipelines already seen; a first
+  encounter with a material still compiles (measured: 18 creations over 50 ms in a warm-cache session, out of 1072
+  pipelines). Remaining sources seen in the log: synchronous `.bsa` reads on the SD card (40–237 ms each), autosave
+  writes (up to ~2 s), guest-heap page faults, and the updater doing log I/O under its mutex. Fixes: `pal_fs_std.cpp`
+  keeps a 512 KB read-ahead cache per open `.bsa` handle (`FNV_BSA_READAHEAD_KB` overrides, 0 disables), the 30 fps
+  limiter sleeps in <= 1 ms slices and spins the last 1.5 ms (a long `usleep` could overshoot a refresh and turn 33 ms
+  into 50 ms / 20 fps), the updater logs outside its lock and `fnv_host_spawn_stack` now returns non-zero on success
+  (it returned 0, which made the retry button always report failure). Save writes and very slow cards can still hitch.
 - **Host heap pressure (fixed 2026-12-14):** `[memmgr] host heap 969 MB used of 971 MB` after a long session — 99.8 %
   full, and `graphics=high` reached the ceiling sooner (`std::bad_alloc` just after frame 6600 with 8 Vulkan blocks /
   456 MB and 656 pipelines). It holds the game's thread stacks, all Vulkan device memory (NVK's `memalign`, 8 × 32-64 MB
@@ -364,8 +373,8 @@ stall line and the file can be matched. The intro movie (3 s, once) is gone with
 - **RenderingInfo.txt** write fails (`I/O error`) even with full permissions; harmless but unexplained.
 - **Death path:** after the slab fix, the death/menu load should fit; confirm it returns to the menu reliably.
 - **Telemetry menu action:** now writes only the report (no freeze); the full bundle is automatic at exit.
-- **FPS target:** decide with the user whether the default should be `graphics=medium` + `fps_limit=30` (steady) or
-  `low` + limit off (higher, uneven).
+- **FPS target (decided):** default `graphics=medium` + `fps_limit=30` (steady 30 fps); `high`/`ultra` remain
+  selectable for users who want the extra view distance/shadows at more CPU cost.
 
 ## 13. Rules of thumb learned on this port
 
