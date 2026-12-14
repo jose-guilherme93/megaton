@@ -267,6 +267,16 @@ Slow archive reads, for reference (a 4.8 MB read of Textures.bsa is 61 ms: the c
 And one 7.8 s stall in the game's own code (`no platform call`) whose return addresses are now printed, to map with
 f3_decomp.
 
+## 12z. The death storm was a save from a modded install
+
+Parsing the plugin list out of every `.fos` in the Saves folder settled it: the five saves that hung on death name
+`Unofficial Fallout 3 Patch.esm` (and one also `IMPACT.esp`), and `Data/` has only the six official masters. A save
+whose plugins are missing loads thousands of unresolved forms; on death the script engine walks them and creates
+script/extra objects without end (the 10.6M blocks, section 12a). A save made inside the port lists only the installed
+plugins and dies normally, and the heavy downtown cells (Dupont Circle, Farragut West) also ran worse for the same
+reason. `seed_plugins` now merges: any `.esm`/`.esp` in `Data/` that `plugins.txt` does not name is appended (masters
+first, in the GOTY order), so installing the mods back fixes those saves.
+
 ## 12a. The opening is the game's title cards, and the death hang is an allocation storm
 
 Screenshots (`snap_frames`, `screenshots/frame_NNNN.png`) of a boot show, in order: the `PLEASE STAND BY` test card,

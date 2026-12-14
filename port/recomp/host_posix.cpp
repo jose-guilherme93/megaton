@@ -576,24 +576,107 @@ bool map_exe(const char* path)
 
 // FO3: the plugin list. Every SHGetFolderPathA folder is the documents folder here, so the game reads
 // <docs>/Fallout3/plugins.txt (Windows: %LOCALAPPDATA%\Fallout3). Without one only Fallout3.esm loads and the GOTY
-// add-ons stay off; seed it once with the masters found in Data/, in the usual GOTY order. A list the player made is
-// never touched.
+// add-ons stay off; seed it once with the masters found in Data/, in the usual GOTY order.
+//
+// A list that already exists is *merged*, not replaced: any .esm/.esp sitting in Data/ that it does not name is
+// appended. A save made with a mod needs that mod in the load order — without it the game loads unresolved forms, and
+// a player's death in such a save spun the script engine until the heap was gone (the Steam saves that referenced
+// Unofficial Fallout 3 Patch.esm and IMPACT.esp, neither of which was installed).
 void seed_plugins()
 {
     const std::string dir = g_docs + "/Fallout3", path = dir + "/plugins.txt";
     PalStat st;
-    if (pal_fs_stat(path.c_str(), &st)) return;
+    const bool existed = pal_fs_stat(path.c_str(), &st) && !st.dir;
     pal_fs_mkdir(dir.c_str());
     const std::string data = g_exe_path.substr(0, g_exe_path.find_last_of('/')) + "/Data/";
     std::string list;
-    for (const char* esm : {"Fallout3.esm", "Anchorage.esm", "ThePitt.esm", "BrokenSteel.esm", "PointLookout.esm",
-                            "Zeta.esm"})
-        if (pal_fs_stat((data + esm).c_str(), &st) && !st.dir) list += std::string(esm) + "\r\n";
+    std::vector<std::string> have;
+    auto add = [&](const std::string& name) {
+        for (auto& h : have)
+            if (!strcasecmp(h.c_str(), name.c_str())) return;
+        have.push_back(name);
+        list += name + "\r\n";
+    };
+    if (existed)
+    {
+        if (PalFile* f = pal_fs_open(path.c_str(), "rb"))
+        {
+            std::string cur;
+            char buf[512];
+            size_t n;
+            while ((n = pal_fs_read(buf, sizeof buf, f)) > 0) cur.append(buf, n);
+            pal_fs_close(f);
+            size_t i = 0;
+            while (i < cur.size())
+            {
+                size_t e = cur.find_first_of("\r\n", i);
+                if (e == std::string::npos) e = cur.size();
+                std::string line = cur.substr(i, e - i);
+                i = e + 1;
+                while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+                while (!line.empty() && line.front() == ' ') line.erase(0, 1);
+                if (line.empty() || line[0] == '#') continue;
+                add(line);
+            }
+        }
+    }
+    else
+        for (const char* esm : {"Fallout3.esm", "Anchorage.esm", "ThePitt.esm", "BrokenSteel.esm", "PointLookout.esm",
+                                "Zeta.esm"})
+            if (pal_fs_stat((data + esm).c_str(), &st) && !st.dir) add(esm);
+    // the masters come first, in the GOTY order, even if the file had them in another order
+    std::vector<std::string> found;
+    if (pal_fs_list(data.c_str(), found))
+    {
+        static const char* const kOrder[] = {"Fallout3.esm", "Anchorage.esm", "ThePitt.esm", "BrokenSteel.esm",
+                                             "PointLookout.esm", "Zeta.esm"};
+        std::vector<std::string> rest;
+        for (auto& name : found)
+        {
+            const size_t dot = name.find_last_of('.');
+            if (dot == std::string::npos) continue;
+            std::string ext = name.substr(dot);
+            for (char& c : ext) c = (char)tolower((unsigned char)c);
+            if (ext != ".esm" && ext != ".esp") continue;
+            bool ordered = false;
+            for (const char* o : kOrder) ordered |= !strcasecmp(o, name.c_str());
+            if (!ordered) rest.push_back(name);
+        }
+        std::sort(rest.begin(), rest.end());
+        // the masters first, in the GOTY order, then everything else in the order the file had, then the new mods
+        std::vector<std::string> final_list, rest_have;
+        for (auto& h : have)
+        {
+            bool is_master = false;
+            for (const char* o : kOrder) is_master |= !strcasecmp(o, h.c_str());
+            if (!is_master) rest_have.push_back(h);
+        }
+        for (const char* o : kOrder)
+        {
+            bool in_data = pal_fs_stat((data + o).c_str(), &st) && !st.dir;
+            if (in_data) final_list.push_back(o);
+        }
+        for (auto& h : rest_have) final_list.push_back(h);
+        for (auto& name : rest) final_list.push_back(name);
+        std::vector<std::string> dedup;
+        for (auto& n : final_list)
+        {
+            bool dup = false;
+            for (auto& d : dedup) dup |= !strcasecmp(d.c_str(), n.c_str());
+            if (!dup) dedup.push_back(n);
+        }
+        if (dedup.size() != have.size())
+            logf("[posix] plugins.txt: %zu plugins in Data/, added the ones missing from the list\n", dedup.size());
+        list.clear();
+        for (auto& n : dedup) list += n + "\r\n";
+        have = dedup;
+    }
+    if (existed && have.empty()) return;
     if (PalFile* f = pal_fs_open(path.c_str(), "w+b"))
     {
         pal_fs_write(list.data(), list.size(), f);
         pal_fs_close(f);
-        logf("[posix] plugins.txt written (%zu bytes)\n", list.size());
+        logf("[posix] plugins.txt written (%zu bytes, %zu plugins)\n", list.size(), have.size());
     }
 }
 
