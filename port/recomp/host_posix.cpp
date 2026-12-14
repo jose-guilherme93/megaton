@@ -967,6 +967,7 @@ void stall_watch(void*)
     uint64_t last = rvk_present_count();
     bool in = false;
     double t0 = 0, last_report = 0;
+    uint32_t live0 = 0;
     std::string where;
     uint32_t ret = 0, esp = 0;
     // the return addresses on the main thread's guest stack, as one string (mappable with f3_decomp)
@@ -1005,6 +1006,7 @@ void stall_watch(void*)
             in = true;
             t0 = stall_ms();
             last_report = 0;
+            live0 = fnv_memmgr_live();
             where.clear();
         }
         if (g_main_ht)
@@ -1020,6 +1022,14 @@ void stall_watch(void*)
         }
         // while it lasts, one line a second with the same information: a run of these is the trace of the loop
         const double d = stall_ms() - t0;
+        // A freeze that keeps creating blocks is a runaway loop, not a load: it will never finish and the console stays
+        // locked. Say so and leave cleanly after a minute (the save on the card is untouched).
+        if (d > 60000.0 && fnv_memmgr_live() - live0 > 2000000u)
+        {
+            logf("[stall] runaway: %.0f s without a frame and %u blocks created; closing cleanly\n", d / 1000.0,
+                 (unsigned)(fnv_memmgr_live() - live0));
+            host_exit(0);
+        }
         if (d - last_report >= 1000.0)
         {
             last_report = d;

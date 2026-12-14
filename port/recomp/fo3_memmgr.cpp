@@ -373,6 +373,9 @@ static void log_big_alloc(FnvCpu& s, uint32_t size)
 // public: host_window_switch.cpp, the mem_trace setting
 void fnv_memmgr_trace(bool on) { g_trace_on = on; }
 
+// public: the stall watch reads it, to tell a slow load from a runaway loop
+uint32_t fnv_memmgr_live() { return (uint32_t)g_live.load(std::memory_order_relaxed); }
+
 void f_0086b930(FnvCpu& s_)
 {
     if (!on()) return fo_0086b930(s_);

@@ -255,6 +255,7 @@ void close_movie(Movie* m)
 void pal_bink_open(FnvCpu& s)
 {
     std::string path = pal_fs_resolve(gstr(A(0)));
+    mlog("[bink] open %s\n", path.c_str());
     Movie* m = new Movie;
     if (avformat_open_input(&m->fmt, path.c_str(), nullptr, nullptr) < 0 || avformat_find_stream_info(m->fmt, nullptr) < 0)
     {

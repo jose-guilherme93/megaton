@@ -356,6 +356,16 @@ bool ini_lookup(const char* file, const char* app, const char* key, std::vector<
         for (const IniOverride& o : ini_overrides())
             if (!strcasecmp_portable(o.key.c_str(), key) && !strcasecmp_portable(o.section.c_str(), app))
             {
+                // say which overrides the game actually asks for: an override that never appears here is a key the
+                // game reads from somewhere else (the intro spent a day on that)
+                static std::atomic<int> shown{0};
+                if (shown.fetch_add(1) < 60)
+                {
+                    char ln[300];
+                    snprintf(ln, sizeof ln, "[ini] override %s/%s = '%s' (asked by %s)\n", app, key, o.value.c_str(),
+                             file ? file : "?");
+                    fnv_host_log(ln);
+                }
                 out.push_back(o.value);
                 return true;
             }

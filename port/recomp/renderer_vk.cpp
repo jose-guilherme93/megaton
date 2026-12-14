@@ -89,6 +89,7 @@ static bool crash_log()
 // work is the limit), for a swapchain image (vsync), for the GPU (the GPU is the limit), and the rest (translating)
 struct Perf { double idle = 0, acquire = 0, gpu = 0, gpu_busy = 0; uint64_t frames = 0, gpu_frames = 0; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now(); } g_perf;
 double perf_now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+double g_t_init = perf_now();                    // boot-relative times in the log
 std::mutex g_warn_mx;
 std::map<std::string, int> g_warned;
 void warn_once(const std::string& m)
@@ -2616,6 +2617,7 @@ void present()
     __atomic_add_fetch(&g_ring->frames_done, 1, __ATOMIC_RELEASE);
     pal_frame_done_notify();
     uint64_t n = ++g_present_count;
+    if (n == 1) rlog("[vk] first frame presented at %.1f s\n", perf_now() - g_t_init);
     if (n % 600 == 0 || n == 1)
         rlog("[vk] frame %llu: %llu draws (%llu skipped), %llu passes, %llu copies; %llu pipelines, %llu shaders, %llu variants\n",
              (unsigned long long)n, (unsigned long long)g_stats.draws, (unsigned long long)g_stats.skipped,
