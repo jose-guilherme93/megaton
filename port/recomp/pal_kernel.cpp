@@ -9,6 +9,7 @@
 #include <stdlib.h>
 
 #include "pal_fs.h"
+#include "megaton_perf.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1048,6 +1049,10 @@ void k_ReadFile(FnvCpu& s)
             if (slow.fetch_add(1) < 60)
                 bsaio("[fs] slow read %s @%llx want %zu got %zu: %.0f ms\n", o->path.c_str(),
                       (unsigned long long)at, want, n, ms);
+            char detail[256];
+            snprintf(detail, sizeof detail, "%s @%llx want %zu got %zu", o->path.c_str(),
+                     (unsigned long long)at, want, n);
+            perf_log_slow("bsa_read", detail, ms);
         }
     }
     if (bsa && bsaio_on())
@@ -1069,7 +1074,12 @@ void k_WriteFile(FnvCpu& s)
     if (o->type == OBJ_STD)
         fnv_host_log(std::string(gstr(A(1)), n).c_str());
     else
+    {
+        const auto t0 = std::chrono::steady_clock::now();
         n = pal_fs_write(gstr(A(1)), n, o->f);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (ms >= 100.0) perf_log_slow("file_write", o->path.c_str(), ms);
+    }
     if (A(3)) M32(A(3)) = (uint32_t)n;
     RET(1, 5);
 }

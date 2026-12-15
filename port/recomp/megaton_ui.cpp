@@ -345,19 +345,20 @@ enum Item
     kStatsDisplay,
     kScreenshot,
     kTelemetry,
+    kMark,
     kCount
 };
 const char* const kLabels[kCount] = {
     "RESUME GAME",    "UPDATE NSP",     "QUIT TO HOME MENU", "GRAPHICS PRESET", "FRAME LIMIT",    "ANTIALIASING",
     "STATS OVERLAY",  "FPS",            "FRAME TIME",        "GPU TIME",        "MEMORY",         "CLOCKS",
-    "SHADERS",        "DISPLAY",        "TAKE SCREENSHOT",   "SAVE TELEMETRY",
+    "SHADERS",        "DISPLAY",        "TAKE SCREENSHOT",   "SAVE TELEMETRY",  "MARK SCENE",
 };
 
 static const Item kGameItems[] = {kResume, kUpdate, kQuit};
 static const Item kGraphicsItems[] = {kGraphics, kLimit, kAA};
-static const Item kTelemetryClosed[] = {kStats, kScreenshot, kTelemetry};
+static const Item kTelemetryClosed[] = {kStats, kScreenshot, kMark, kTelemetry};
 static const Item kTelemetryOpen[] = {kStats,  kStatsFps,  kStatsFrame, kStatsGpu, kStatsMem,
-                                      kStatsClocks, kStatsShaders, kStatsDisplay, kScreenshot, kTelemetry};
+                                      kStatsClocks, kStatsShaders, kStatsDisplay, kScreenshot, kMark, kTelemetry};
 
 struct StatChild
 {
@@ -612,6 +613,9 @@ void do_action()
         case kScreenshot:
             if (g_host.screenshot) g_host.screenshot();
             break;
+        case kMark:
+            if (g_host.mark_scene) g_host.mark_scene();
+            break;
         case kTelemetry:
             if (g_host.save_telemetry) g_host.save_telemetry();
             break;
@@ -846,9 +850,9 @@ void draw_menu()
                 const int vw = text_width(2, v.c_str());
                 draw_text(px, W, H, W - 46 - vw, y, 2, vc, v.c_str());
             }
-            else if (it == kQuit || it == kScreenshot || it == kTelemetry)
+            else if (it == kQuit || it == kScreenshot || it == kTelemetry || it == kMark)
             {
-                const char* hint = it == kQuit ? "A: EXIT" : it == kScreenshot ? "A: RUN" : "A: SAVE";
+                const char* hint = it == kQuit ? "A: EXIT" : it == kScreenshot ? "A: RUN" : it == kMark ? "A: MARK" : "A: SAVE";
                 const int hw = text_width(2, hint);
                 draw_text(px, W, H, W - 46 - hw, y, 2, sel ? kInk : kPhosDim, hint);
             }

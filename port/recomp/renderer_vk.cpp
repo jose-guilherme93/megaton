@@ -44,6 +44,8 @@ extern "C" {
 #include "pal.h"
 #include "pal_d3d9.h"
 #include "megaton_ui.h"
+#include "megaton_perf.h"
+#include "guest_heap.h"
 
 extern "C" void pal_frame_done_notify();
 extern "C" uint32_t pal_frames_ahead();
@@ -90,6 +92,7 @@ static bool crash_log()
 // work is the limit), for a swapchain image (vsync), for the GPU (the GPU is the limit), and the rest (translating)
 struct Perf { double idle = 0, acquire = 0, gpu = 0, gpu_busy = 0; double last_frame = 0, max_frame = 0;
               uint64_t frames = 0, gpu_frames = 0; uint32_t slow40 = 0, slow60 = 0;
+              uint32_t hist[kPerfHistBuckets] = {};   // frame time between presents, 1 ms buckets (megaton_perf.h)
               std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now(); } g_perf;
 double perf_now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 double g_t_init = perf_now();                    // boot-relative times in the log
@@ -1052,6 +1055,7 @@ VkShaderModule compile_variant(Shader* sh, uint64_t key, Shader* ps, uint32_t al
     ci.log_level = VKD3D_SHADER_LOG_WARNING;
     vkd3d_shader_code out{};
     char* msg = nullptr;
+    const double t_shader = perf_now();
     int r = vkd3d_shader_compile(&ci, &out, &msg);
     VkShaderModule m = VK_NULL_HANDLE;
     if (r < 0)
@@ -1066,6 +1070,9 @@ VkShaderModule compile_variant(Shader* sh, uint64_t key, Shader* ps, uint32_t al
         ++g_stats.variants;
     }
     vkd3d_shader_free_messages(msg);
+    const double shader_s = perf_now() - t_shader;
+    if (shader_s > 0.02)
+        perf_log_slow("shader_compile", sh->name.c_str(), shader_s * 1e3);
     sh->variants[key] = m;
     return m;
 }
@@ -1304,10 +1311,12 @@ VkPipeline pipeline_slow(VkShaderModule vsm, VkShaderModule psm, VLayout* L, VkP
     }
     ++g_stats.pipelines;
     ++g_pipe_total;
-    if (p && perf_now() - t_create > 0.05)         // a real compile, not a cache hit
+    const double create_s = perf_now() - t_create;
+    if (p && create_s > 0.05)                      // a real compile, not a cache hit
     {
         ++g_pipe_compiled;
         g_last_compile = perf_now();
+        perf_log_slow("pipeline_compile", "vkCreateGraphicsPipelines", create_s * 1e3);
     }
     return p;
 }
@@ -2550,6 +2559,10 @@ void present()
             if (dt > g_perf.max_frame) g_perf.max_frame = dt;
             if (dt > 0.040) ++g_perf.slow40;
             if (dt > 0.060) ++g_perf.slow60;
+            int b = (int)(dt * 1000.0);
+            if (b < 0) b = 0;
+            if (b >= kPerfHistBuckets) b = kPerfHistBuckets - 1;
+            ++g_perf.hist[b];
         }
         g_perf.last_frame = tp;
     }
@@ -2704,9 +2717,12 @@ void present()
     g_perf.gpu += perf_now() - tf;
     stamp_read(F(), g_fi);
     ++g_perf.frames;
+    if (g_perf.frames == 1) g_perf.t0 = std::chrono::steady_clock::now();   // the first interval starts at the first frame
     {
         const double span = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_perf.t0).count();
-        if (span >= 5.0)
+        // perf_log=2 asks for 1 s intervals; the human [perf] line keeps its 5 s cadence
+        const double every = perf_log_level() >= 2 ? 1.0 : 5.0;
+        if (span >= every)
         {
             uint64_t main_idle[2];
             pal_main_thread_idle(main_idle);
@@ -2714,15 +2730,70 @@ void present()
             const uint64_t present_wait = fnv_present_stats()[2];
             const double present_share = (double)(present_wait - present_wait_last) / 1e6 / span;
             present_wait_last = present_wait;
-            rlog("[perf] %.1f fps; renderer waits for the game %.0f%%, for vsync %.0f%%, for the GPU %.0f%%, works %.0f%%; "
-                 "game main thread sleeps %.0f%%, waits on other threads %.0f%%, in the platform layer %.0f%% (D3D9, files, sound; "
-                 "includes the sleeps and waits); game waits in Present %.0f%% (%u frames ahead); GPU busy %.2f ms a frame; "
-                 "frame max %.0f ms, %u over 40 ms, %u over 60 ms\n",
-                 g_perf.frames / span, 100 * g_perf.idle / span, 100 * g_perf.acquire / span, 100 * g_perf.gpu / span,
-                 100 * (span - g_perf.idle - g_perf.acquire - g_perf.gpu) / span, main_idle[0] / span / 1e4,
-                 main_idle[1] / span / 1e4, fnv_host_call_ns_take() / span / 1e7, 100 * present_share,
-                 pal_frames_ahead(), g_perf.gpu_frames ? 1e3 * g_perf.gpu_busy / g_perf.gpu_frames : 0.0,
-                 g_perf.max_frame * 1e3, (unsigned)g_perf.slow40, (unsigned)g_perf.slow60);
+            const uint64_t platform_ns = fnv_host_call_ns_take();
+            const double gpu_ms = g_perf.gpu_frames ? 1e3 * g_perf.gpu_busy / g_perf.gpu_frames : 0.0;
+            if (span >= 5.0)
+                rlog("[perf] %.1f fps; renderer waits for the game %.0f%%, for vsync %.0f%%, for the GPU %.0f%%, works %.0f%%; "
+                     "game main thread sleeps %.0f%%, waits on other threads %.0f%%, in the platform layer %.0f%% (D3D9, files, sound; "
+                     "includes the sleeps and waits); game waits in Present %.0f%% (%u frames ahead); GPU busy %.2f ms a frame; "
+                     "frame max %.0f ms, %u over 40 ms, %u over 60 ms\n",
+                     g_perf.frames / span, 100 * g_perf.idle / span, 100 * g_perf.acquire / span, 100 * g_perf.gpu / span,
+                     100 * (span - g_perf.idle - g_perf.acquire - g_perf.gpu) / span, main_idle[0] / span / 1e4,
+                     main_idle[1] / span / 1e4, platform_ns / span / 1e7, 100 * present_share,
+                     pal_frames_ahead(), gpu_ms, g_perf.max_frame * 1e3, (unsigned)g_perf.slow40,
+                     (unsigned)g_perf.slow60);
+            if (perf_log_on())
+            {
+                PerfFrameStats fs;
+                perf_frame_stats(g_perf.hist, g_perf.frames, span, &fs);
+                PerfInterval in;
+                in.span_s = span;
+                in.frames = g_perf.frames;
+                in.fps = g_perf.frames / span;
+                memcpy(in.hist, g_perf.hist, sizeof in.hist);
+                in.frame_avg_ms = fs.avg_ms;
+                in.frame_p50_ms = fs.p50_ms;
+                in.frame_p95_ms = fs.p95_ms;
+                in.frame_p99_ms = fs.p99_ms;
+                in.frame_max_ms = g_perf.max_frame * 1e3;
+                in.over_22 = fs.over_22;
+                in.over_33 = fs.over_33;
+                in.over_40 = fs.over_40;
+                in.over_60 = fs.over_60;
+                in.over_100 = fs.over_100;
+                in.renderer_game_pct = 100 * g_perf.idle / span;
+                in.renderer_vsync_pct = 100 * g_perf.acquire / span;
+                in.renderer_gpu_pct = 100 * g_perf.gpu / span;
+                in.renderer_works_pct = 100 * (span - g_perf.idle - g_perf.acquire - g_perf.gpu) / span;
+                in.main_sleep_pct = main_idle[0] / span / 1e4;
+                in.main_wait_threads_pct = main_idle[1] / span / 1e4;
+                in.platform_pct = platform_ns / span / 1e7;
+                in.gpu_busy_ms = gpu_ms;
+                in.present_wait_pct = 100 * present_share;
+                in.frames_ahead = pal_frames_ahead();
+                // counters since the previous interval (g_stats accumulates for the whole session)
+                static uint64_t prev_draws, prev_passes, prev_copies, prev_pipes, prev_shaders, prev_variants;
+                in.draws = g_stats.draws - prev_draws;
+                prev_draws = g_stats.draws;
+                in.passes = g_stats.passes - prev_passes;
+                prev_passes = g_stats.passes;
+                in.copies = g_stats.copies - prev_copies;
+                prev_copies = g_stats.copies;
+                in.pipelines = g_stats.pipelines - prev_pipes;
+                prev_pipes = g_stats.pipelines;
+                in.shaders = g_stats.shaders - prev_shaders;
+                prev_shaders = g_stats.shaders;
+                in.variants = g_stats.variants - prev_variants;
+                prev_variants = g_stats.variants;
+                const GheapStats gh = gheap_stats();            // guest_heap.h: byte counts (64 KB granules)
+                in.guest_heap_used_kb = gh.pages_used / 1024;
+                in.guest_heap_free_kb = gh.pages_free / 1024;
+                in.guest_heap_largest_kb = gh.largest_free / 1024;
+                in.guest_blocks = gh.blocks_used;
+                in.host_heap_mb = fnv_host_heap_used_mb();
+                in.pcache_kb = g_pcache_kb.load(std::memory_order_relaxed);
+                perf_log_interval(in);
+            }
             g_perf = Perf{};
         }
     }

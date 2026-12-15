@@ -41,7 +41,7 @@ SHARDS	:=	$(notdir $(wildcard $(RECOMP)/recomp_[0-9][0-9].cpp))
 PORT	:=	fnv_recomp_rt.cpp fnv_intrinsics.cpp pal_kernel.cpp fo3_memmgr.cpp pal_fs_std.cpp pal_com.cpp pal_user.cpp \
 			pal_input.cpp pal_start.cpp pal_dsound.cpp pal_d3d9.cpp pal_d3dx.cpp pal_dshow.cpp pal_bink.cpp \
 			guest_heap.cpp host_posix.cpp host_window_switch.cpp renderer_vk.cpp megaton_ui.cpp megaton_updater.cpp \
-			fo3_bsadbg.cpp
+			megaton_perf.cpp fo3_bsadbg.cpp
 
 # No LTO for the first Switch 1 build: 64 shards plus the platform layer already make a large link, and the console's
 # CPU budget is tight enough that a working binary is worth more than the last few percent. Add -flto=8 to OPT later.

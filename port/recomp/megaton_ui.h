@@ -33,6 +33,7 @@ struct MegatonHost
     // actions (the host reports back through megaton_status)
     void (*save_telemetry)();
     void (*screenshot)();
+    void (*mark_scene)();                  // a mark in the structured perf log (megaton_perf.h)
     void (*quit)();
     // self-update: one action button and a snapshot of its state
     void (*update_action)();

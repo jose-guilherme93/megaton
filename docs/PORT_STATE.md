@@ -136,7 +136,7 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
   - **GRAPHICS:** Graphics preset (low/medium/high/ultra, next start), Frame limit (off/30/60, default 30), Antialiasing
     (off/FXAA/FXAA+sharp).
   - **TELEMETRY:** Stats overlay (master checkbox + expandable nested child toggles: FPS, Frame time, GPU time, Memory,
-    Clocks, Shaders, Display), Take screenshot, Save telemetry.
+    Clocks, Shaders, Display), Take screenshot, Mark scene (a point in the structured perf log), Save telemetry.
   Child toggles live in `stats_fps` ... `stats_display`; stats collapse when `stats=0` and the overlay panel draws only
   the enabled fields. The old **Skip intro** item and FPS counter item are gone from the menu (legacy `intro` /
   `show_fps` keys still work in INI). While open the game receives neutral pad input. The 2026-12-15 redesign was
@@ -178,6 +178,7 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
 |---|---|---|
 | `show_fps` | 0 | the old 3×5 fps counter in the corner |
 | `profile` | 0 | 1 = per-function profiler every 10 s (costs a few percent) |
+| `perf_log` | 0 | structured `perf.jsonl` (`megaton_perf.cpp`): 1 every 5 s, 2 every 1 s; marks from the launcher split it into benchmark segments. Read by `tools/perf_report.py`, compared by `tools/perf_compare.py` |
 | `graphics` | medium | low/medium/high/ultra: INI overrides (shadows, LOD, decals, water, HDR). Do **not** change texture quality |
 | `frames_ahead` | 2 | frames the game may prepare ahead (2 smoother, 1 less latency) |
 | `threads` | 1 | the game's own threaded AI/particles/blood/morpher/temp effects |
@@ -307,6 +308,11 @@ Game files (`Fallout3.exe`, `Data/`, INIs, NRO) go to `sdmc:/switch/megaton/` wi
 2. `profile=1` for a session → `megaton.log` gets `[prof] innermost call: ...` (top guest addresses with %). Map the
    addresses with `f3_decomp` (`grep` the address in `src/`) to name the hot function.
 3. `[perf]` lines every 5 s: renderer waits for the game %, GPU busy ms, platform-layer %, Present stalls.
+4. `perf_log=1` for a session → `perf.jsonl` next to the log (one JSON object per 5 s: fps, frame-time p50/p95/p99,
+   where the time went, GPU ms, heaps). Press **Mark scene** in the launcher at the start of each scene you want
+   measured; the bundle's report is then `python3 tools/perf_report.py <telemetry dir>`. Two runs of the same route
+   (one build or setting apart) are compared with `python3 tools/perf_compare.py A/ B/`. Measure with `fps_limit=0`
+   to see CPU headroom, then confirm at the fps limit you actually use.
 4. Crash → the tail of `megaton.log` has the fault, guest registers, stack return addresses; `megaton_hang.log` when it
    is a hang. `telemetry/<date>/` bundles both with settings.
 
@@ -466,6 +472,14 @@ stall line and the file can be matched. The intro movie (3 s, once) is gone with
 - **Telemetry menu action:** now writes only the report (no freeze); the full bundle is automatic at exit.
 - **FPS target (decided):** default `graphics=medium` + `fps_limit=30` (steady 30 fps); `high`/`ultra` remain
   selectable for users who want the extra view distance/shadows at more CPU cost.
+- **Performance telemetry (Phase 0, 2026-12-15, not hardware-tested):** `perf_log` writes `perf.jsonl` (run record
+  with every setting, 5 s or 1 s intervals with frame-time percentiles and waits, marks, slow events for archive reads,
+  file writes, pipeline and shader compiles), `perf_summary.json` at exit or on demand, and the telemetry bundle now
+  carries both (plus `fnv_prof.txt` when profiling). The launcher gained **Mark scene**. New tools:
+  `tools/perf_report.py` (bundle → Markdown report with decomp names and a CPU/GPU/memory verdict) and
+  `tools/perf_compare.py` (A/B of two runs per marked scene). Built for Switch 1 and checked in Eden: the run and slow
+  records appear; Eden presents one frame and then stalls under NVK, so no interval could be measured there. The fps
+  validation and the A/B baseline of Rivet City/Megaton still need real hardware.
 
 ## 13. Rules of thumb learned on this port
 

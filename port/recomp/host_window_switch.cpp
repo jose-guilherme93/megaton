@@ -35,6 +35,7 @@
 #include "renderer_vk.h"
 #include "megaton_ui.h"
 #include "megaton_updater.h"
+#include "megaton_perf.h"
 
 void host_flush_log();                              // host_posix.cpp
 void profiler_start(bool on);                       // host_posix.cpp
@@ -248,7 +249,12 @@ void write_telemetry_bundle(bool copy_log)
     {
         copy_file(fnv_host_log_path(), dir + "/megaton.log");
         fnv_host_log("[telemetry] log copied\n");
+        // the structured performance records and the per-function profile, when this run produced them
+        copy_file(perf_log_path(), dir + "/perf.jsonl");
+        copy_file(g_game_dir + "/fnv_prof.txt", dir + "/fnv_prof.txt");
     }
+    // the summary is small and is refreshed before a menu save, so the light report carries it too
+    copy_file(perf_log_summary_path(), dir + "/summary.json");
     copy_file(g_ini_path, dir + "/settings.ini");
     copy_file(g_game_dir + "/megaton_hang.log", dir + "/hang.log");
     FILE* f = fopen((dir + "/report.txt").c_str(), "w");
@@ -279,8 +285,20 @@ void write_telemetry_bundle(bool copy_log)
 // itself is always on the card (megaton.log), and the full bundle (with the log) is written automatically at exit.
 void save_telemetry()
 {
+    perf_log_summary(false);                       // the run so far; written again, final, at exit
     write_telemetry_bundle(false);
     megaton_status(("report saved; the log is " + std::string(fnv_host_log_path())).c_str());
+}
+
+// "Mark scene" in the launcher: a point in perf.jsonl. A mark starts a benchmark segment that runs to the next mark
+// (the last one to the end of the session); perf_report.py and perf_compare.py segment by them.
+int g_mark_no = 0;
+void mark_scene()
+{
+    char label[32];
+    snprintf(label, sizeof label, "scene-%d", ++g_mark_no);
+    perf_log_mark(label);
+    megaton_status((std::string(perf_log_on() ? "scene marked: " : "scene mark needs perf_log=1: ") + label).c_str());
 }
 
 int g_shot_no = 0;
@@ -319,10 +337,11 @@ void load_settings()
     bool skip_intro = true;                          // start at the main menu instead of playing the intro movie
     std::string snap_frames;                         // debugging: frames whose picture is written to screenshots/
     bool mem_trace = false;                          // debugging: sampled allocation sites in the periodic stats
+    int perf_log = 0;                                // structured perf.jsonl: 0 off, 1 every 5 s, 2 every 1 s
     g_settings = {{"show_fps", "0"},  {"profile", "0"},    {"graphics", "medium"},
                   {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "all"},
                   {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}, {"fps_limit", "30"},
-                  {"aa", "fxaa"}, {"intro", "1"},
+                  {"aa", "fxaa"}, {"intro", "1"}, {"perf_log", "0"},
                   {"stats_fps", "1"}, {"stats_frame", "1"}, {"stats_gpu", "1"}, {"stats_mem", "1"},
                   {"stats_clocks", "1"}, {"stats_shaders", "1"}, {"stats_display", "1"},
                   {"snap_frames", ""}, {"mem_trace", "0"}};
@@ -352,6 +371,7 @@ void load_settings()
             if (!strcmp(key, "intro")) skip_intro = v != 0;     // 0 plays the intro movie, 1 goes straight to the menu
             if (!strcmp(key, "snap_frames")) snap_frames = val; // e.g. 20,60,120,300: PNGs of those frames
             if (!strcmp(key, "mem_trace")) mem_trace = v != 0;
+            if (!strcmp(key, "perf_log")) perf_log = v < 0 ? 0 : v > 2 ? 2 : v;
             seen.insert(key);
         }
         fclose(f);
@@ -402,6 +422,10 @@ void load_settings()
                     "#   the port uses by default; pin a lower value to trade frames for battery.\ngpu_mhz=0\n"},
         {"mem_trace", "# mem_trace: debugging. 1 reports the busiest allocation sites in the periodic stats (one sample in\n"
                       "#   64), for tracking down a runaway allocator. Off by default.\nmem_trace=0\n"},
+        {"perf_log", "# perf_log: structured performance log for tuning: 0 off (default), 1 writes perf.jsonl next to\n"
+                     "#   megaton.log every 5 s (fps, frame-time percentiles, where the time went, memory), 2 every 1 s.\n"
+                     "#   Mark scene in the launcher splits it into benchmark segments; tools/perf_report.py reads it.\n"
+                     "perf_log=0\n"},
         {"snap_frames", "# snap_frames: debugging. A comma list of frame numbers whose picture is written to\n"
                         "#   screenshots/boot_<frame>.png, e.g. 20,60,120,300. Empty (default) writes none.\nsnap_frames=\n"},
         {"intro", "# intro: 1 starts at the main menu (the game's intro movie is skipped), 0 plays it. Kept in the INI\n"
@@ -497,6 +521,15 @@ void load_settings()
 #else
     fnv_host_log("[switch] x86 store order: off\n");
 #endif
+    // Structured performance telemetry (perf_log): the run record carries every setting, so a bundle describes itself.
+    perf_log_init(g_game_dir.c_str(), perf_log);
+    if (perf_log_on())
+    {
+        for (const auto& kv : g_settings) perf_log_setting(kv.first.c_str(), kv.second.c_str());
+        fnv_host_log((std::string("[perf] structured log: ") + perf_log_path() + "\n").c_str());
+    }
+    else if (perf_log)
+        fnv_host_log("[perf] perf_log is set but perf.jsonl could not be opened here\n");
 }
 // The CPU bus clock. libnx starts a homebrew app at the system default (1020 MHz on the Switch 1 in handheld mode),
 // not the rate the hardware can sustain, and FNV is bound on its main thread, so the game runs the CPU well below
@@ -709,9 +742,10 @@ static void init_menu_host()
     ver += "  SWITCH 1";
     static std::string g_menu_version;
     g_menu_version = ver;
-    static const MegatonHost menu_host{settings_get, settings_set, save_telemetry, take_screenshot, quit_to_home,
+    static const MegatonHost menu_host{settings_get, settings_set, save_telemetry, take_screenshot, mark_scene, quit_to_home,
                                        megaton_update_action, megaton_update_get, "MEGATON",
                                        g_menu_version.c_str()};
+    perf_log_meta("version", g_menu_version.c_str());
     megaton_bind(menu_host);
     megaton_update_init(g_game_dir.c_str());
 }
@@ -900,6 +934,7 @@ bool host_window_request_exit(int code)
                                  : "[switch] the game quit: finishing file writes\n");
     pal_fs_quiesce();                                // waits for a save being put in place; blocks new ones
     host_flush_log();
+    perf_log_summary(true);
     write_telemetry_bundle(true);
     rvk_pipeline_cache_save();                       // the compiled pipelines this session earned
     host_profile_flush();                            // a PGO=gen build writes its counters here (no-op otherwise)
