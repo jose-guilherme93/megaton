@@ -128,21 +128,31 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
 
 ## 6. Menu, overlays, telemetry, logs
 
-- **In-game menu:** `L + R + D-pad up`. Items: Resume, **Update NSP** (GitHub release check, update banner,
-  download + NCM/NS install + reboot), FPS counter, Stats overlay, Frame limit (off/30/60, default 30), Antialiasing
-  (off/FXAA/FXAA+sharp), Skip intro, Graphics preset, Screenshot, Save telemetry, Quit (double press). While open the
-  game receives neutral pad input. The 2026-12-15 restyle uses a dark-green CRT/Pip-Boy palette (phosphor type, boxed
-  title/banner/rows, scanlines, matching stats panel): previewed offline and smoke-tested in Eden's software-framebuffer
-  dev mode, **not yet tested on real Switch 1 hardware**.
+- **In-game menu (launcher):** `L + R + D-pad up` opens it. It is styled as a green Pip-Boy/CRT terminal (rounded dark
+  bezel with corner screws, glass border, phosphor glow, scanlines, faint grille/vignette applied only on redraw) and
+  has three tabs switched with **L / R**:
+  - **GAME:** Resume game, **Update NSP** (GitHub release check, update banner, download + NCM/NS install + reboot),
+    Quit (double press).
+  - **GRAPHICS:** Graphics preset (low/medium/high/ultra, next start), Frame limit (off/30/60, default 30), Antialiasing
+    (off/FXAA/FXAA+sharp).
+  - **TELEMETRY:** Stats overlay (master checkbox + expandable nested child toggles: FPS, Frame time, GPU time, Memory,
+    Clocks, Shaders, Display), Take screenshot, Save telemetry.
+  Child toggles live in `stats_fps` ... `stats_display`; stats collapse when `stats=0` and the overlay panel draws only
+  the enabled fields. The old **Skip intro** item and FPS counter item are gone from the menu (legacy `intro` /
+  `show_fps` keys still work in INI). While open the game receives neutral pad input. The 2026-12-15 redesign was
+  previewed offline and smoke-tested in Eden's software-framebuffer dev mode, **not yet tested on real Switch 1
+  hardware**.
 - **Antialiasing:** the game asks D3D9 for no multisampling, so its edges are hard. The renderer runs **FXAA** as one
   fullscreen pass on the finished picture (`port/recomp/shaders/fxaa.frag`, compiled to SPIR-V by
   `port/recomp/shaders/gen_spv.py` into `fxaa_spv.h`), drawn straight into the swapchain before the menu and stats are
   composited. MSAA was rejected: it means making every one of the game's render targets multisampled and resolving
   them, a rewrite of the attachment path plus a large bandwidth cost. `fxaa+` adds a 4-neighbour unsharp mask to give
   back the detail the filter blurs.
-- **Stats panel** (`stats=1`): fps, frame time, **worst frame of the last 2 s**, GPU ms, draws, guest/process memory,
-  resolution + preset, the three clocks, and shader-cache state (`COMPILING SHADER`, `SHADERS n COMPILED / m PIPELINES`,
-  `FIRST RUN` when the cache folder was empty at boot).
+- **Stats panel** (`stats=1`): each enabled field is one line, toggled from Telemetry > Stats overlay: fps, frame time,
+  **worst frame of the last 2 s**, GPU ms, draws, guest/process memory, resolution + preset, the three clocks, and
+  shader-cache state (`COMPILING SHADER`, `SHADERS n COMPILED / m PIPELINES`, `FIRST RUN` when the cache folder was empty
+  at boot). Fields are controlled by `stats_fps`, `stats_frame`, `stats_gpu`, `stats_mem`, `stats_clocks`,
+  `stats_shaders`, and `stats_display` (all default 1); with every field off the panel shows `STATS: NO FIELDS SELECTED`.
 - **Shader cache:** `sdmc:/switch/megaton/mesa-cache/`. Two layers, both persistent on the card:
   1. Mesa's own disk cache, which on this driver is a **Fossilize database** (`mesa_shader_cache_sf/nvk_XXXX/foz_cache.foz`,
      header `FOSSILIZEDB`) — the same format Steam Deck's shader pre-caching uses. It holds the translated shaders.
@@ -174,11 +184,18 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
 | `barriers` | all | GPU pipeline barriers: `all` (safe) or `fine` (scoped, faster; once caused a hang — test alone) |
 | `layouts` | general | image layouts: `general` (safe) or `optimal` (compressed; same caution) |
 | `crash_log` | on | flush the log every frame so a crash keeps its tail |
-| `stats` | 0 | the stats panel |
+| `stats` | 0 | master stats overlay (Telemetry > Stats overlay) |
+| `stats_fps` | 1 | show FPS line (requires `stats=1`) |
+| `stats_frame` | 1 | show frame time / worst frame (requires `stats=1`) |
+| `stats_gpu` | 1 | show GPU time / draws (requires `stats=1`) |
+| `stats_mem` | 1 | show guest heap / process memory (requires `stats=1`) |
+| `stats_clocks` | 1 | show CPU/GPU/EMC clocks (requires `stats=1`) |
+| `stats_shaders` | 1 | show pipeline/shader cache info (requires `stats=1`) |
+| `stats_display` | 1 | show resolution / preset (requires `stats=1`) |
 | `mem_guard` | 0 | the allocator's use-after-free detector |
 | `fps_limit` | 30 | 0/30/60 present-rate cap (default 30; absolute deadline, 1 ms sleeps and a short final spin) |
 | `aa` | fxaa | off / fxaa / fxaa+: antialiasing of the finished picture (the game has none) |
-| `intro` | 1 | 1 skips the intro movie and starts at the main menu, 0 plays it. Applies at the next start |
+| `intro` | 1 | legacy INI key: 1 skips the intro movie and starts at the main menu, 0 plays it. Not shown in the launcher |
 | `cpu_mhz` `gpu_mhz` `emc_mhz` | 1020 / 0 / 1600 | clocks (0 = mode maximum) |
 
 Environment switches: `FNV_BSADBG=1` (per-read archive traces), `FNV_MEMMGR_OFF=1` (the game's own allocator),
@@ -214,8 +231,13 @@ starts, boost clocks are skipped, and Resume/B/close actions explain that the me
 smoke-test the launcher UI, pad navigation, settings writes, update check, Save telemetry and Quit without game data.
 Eden v0.2.1 (`eden-cli -g <nsp>` on a real X display, with synthesized firmware and the emulator's own `prod.keys`)
 booted the dev NSP with no `Fallout3.exe`/`Data/`; its host process **SIGSEGV'd when the guest NVK path called
-NVDRV/nvmap**, so the software framebuffer avoids Vulkan in dev mode. This path is a UI smoke test only: the release Vulkan renderer, clocks, audio and game boot still
-require the hardware test matrix. Not tested on real Switch 1 hardware as of 2026-12-15.
+NVDRV/nvmap**, so the software framebuffer avoids Vulkan in dev mode. On 2026-12-15 the redesigned dev NSP (three
+tabs, Pip-Boy bezel/CRT filter, Stats overlay dropdown with per-field child toggles) was smoke-tested there: `L`/`R`
+tab switching, dropdown expansion, child toggles persisted to `megaton.ini`, the shortened stats overlay after closing,
+Save telemetry, the update banner, and double-A Quit/exit telemetry all worked; the release build's `fo3.nro` was
+checked to contain none of the dev-launcher strings. This path is a UI smoke test only: the release Vulkan renderer,
+clocks, audio and game boot still require the hardware test matrix. Not tested on real Switch 1 hardware as of
+2026-12-15.
 
 Install over DBI's MTP:
 

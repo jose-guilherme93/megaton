@@ -319,6 +319,8 @@ void load_settings()
                   {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "all"},
                   {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}, {"fps_limit", "30"},
                   {"aa", "fxaa"}, {"intro", "1"},
+                  {"stats_fps", "1"}, {"stats_frame", "1"}, {"stats_gpu", "1"}, {"stats_mem", "1"},
+                  {"stats_clocks", "1"}, {"stats_shaders", "1"}, {"stats_display", "1"},
                   {"snap_frames", ""}, {"mem_trace", "0"}};
     bool stats = false;                              // the stats panel (frame time, GPU, heaps) over the game
     std::set<std::string> seen;                     // the options the file has
@@ -378,8 +380,17 @@ void load_settings()
         {"mem_guard", "# mem_guard: 1 turns on the allocator's use-after-free detector (fills freed blocks with a trap and\n"
                       "#   keeps a 32 MB quarantine, and records the allocation site of every block: useful for diagnostics,\n"
                       "#   several percent of the CPU). 0 (default) is a plain heap.\nmem_guard=0\n"},
-        {"stats", "# stats: 1 shows the stats panel in the top-left corner while playing (fps, frame time, GPU time,\n"
-                  "#   draws, guest heap, free process memory); 0 hides it. Also in the in-game menu.\nstats=0\n"},
+        {"stats", "# stats: 1 shows the stats overlay in the top-left corner while playing; 0 hides it. The in-game\n"
+                  "#   menu's Telemetry tab toggles it and picks which fields it shows (stats_fps ... stats_display).\nstats=0\n"},
+        {"stats_fps", "# stats_fps: 1 shows the FPS line in the stats overlay (0 hides it). Set from Telemetry > Stats\n"
+                      "#   overlay; only visible while stats=1.\nstats_fps=1\n"},
+        {"stats_frame", "# stats_frame: 1 shows frame time and worst frame (ms) in the stats overlay.\nstats_frame=1\n"},
+        {"stats_gpu", "# stats_gpu: 1 shows GPU time and draw count in the stats overlay.\nstats_gpu=1\n"},
+        {"stats_mem", "# stats_mem: 1 shows guest heap and free process memory in the stats overlay.\nstats_mem=1\n"},
+        {"stats_clocks", "# stats_clocks: 1 shows the CPU/GPU/EMC clocks in the stats overlay.\nstats_clocks=1\n"},
+        {"stats_shaders", "# stats_shaders: 1 shows pipeline/shader compilation and cache info in the stats overlay.\n"
+                          "stats_shaders=1\n"},
+        {"stats_display", "# stats_display: 1 shows resolution and graphics preset in the stats overlay.\nstats_display=1\n"},
         {"cpu_mhz", "# cpu_mhz: the CPU rate, in MHz, applied at start-up. Default 1020 (the Switch 1 handheld rate);\n"
                     "#   1785 is its boost rate, which leaves the SoC less room for the GPU and memory. 0 = the highest\n"
                     "#   rate the console offers.\ncpu_mhz=1020\n"},
@@ -389,8 +400,8 @@ void load_settings()
                       "#   64), for tracking down a runaway allocator. Off by default.\nmem_trace=0\n"},
         {"snap_frames", "# snap_frames: debugging. A comma list of frame numbers whose picture is written to\n"
                         "#   screenshots/boot_<frame>.png, e.g. 20,60,120,300. Empty (default) writes none.\nsnap_frames=\n"},
-        {"intro", "# intro: 1 starts at the main menu (the game's intro movie is skipped), 0 plays it. Also in the\n"
-                  "#   in-game menu; it applies at the next start.\nintro=1\n"},
+        {"intro", "# intro: 1 starts at the main menu (the game's intro movie is skipped), 0 plays it. Kept in the INI\n"
+                  "#   for compatibility; this switch is not shown in the launcher while it still does not work.\nintro=1\n"},
         {"aa", "# aa: antialiasing of the finished picture. The game's own Direct3D 9 settings have none, so its edges are\n"
                "#   hard. fxaa (default) smooths them with one cheap pass; fxaa+ adds a light unsharp mask to give back the\n"
                "#   detail the filter blurs; off leaves the picture untouched. Also in the in-game menu.\naa=fxaa\n"},

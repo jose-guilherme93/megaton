@@ -65,20 +65,28 @@ of Fallout 3 GOTY (PC 1.7.0.3, patched with the Fallout Anniversary Patcher) on 
    menu). Later boots reuse `sdmc:/switch/megaton/mesa-cache/` and are faster.
 
 4. **Use the in-game menu / launcher.** While the game is running, press **L + R + D-pad Up** to open it. Press **B** or
-   the same combo to close it.
+   the same combo to close it. The launcher has three Pip-Boy-style tabs: switch with **L / R**, move with **Up / Down**,
+   change a value with **Left / Right**, confirm with **A**, close with **B**.
 
+   - **GAME** — **Resume game**, **Update NSP**, **Quit to home menu** (press **A** twice to confirm).
+   - **GRAPHICS** — **Graphics preset**, **Frame limit**, **Antialiasing**.
+   - **TELEMETRY** — **Stats overlay**, **Take screenshot**, **Save telemetry**.
    - **Update NSP** — checks the latest GitHub release at boot. When a newer release exists, a banner appears at the top
      of the launcher; select **Update NSP** and press **A** to download `fo3.nsp`, install it over the current title and
      restart. With no update it shows **UP TO DATE**; **A** re-checks on demand. This needs the console connected to
      Wi-Fi/internet and the NSP installed on the **SD card**. If Wi-Fi is off, connect it and press **A** again; the
      banner shows the error reason.
-   - **FPS counter**, **Stats overlay** — on/off diagnostics.
+   - **Stats overlay** — press **A** or **Left / Right** to switch it on or off. While it is on, it expands into nested
+     toggles for **FPS**, **Frame time**, **GPU time**, **Memory**, **Clocks**, **Shaders**, and **Display**; turn each
+     field on or off independently. The overlay appears in the top-left corner while playing.
    - **Frame limit** — off / **30** / 60. **30 is the default and recommended setting** for a flat 30 fps.
    - **Antialiasing** — off / FXAA / FXAA + sharpening.
-   - **Skip intro** — on by default.
    - **Graphics preset** — low / medium / **high** / ultra. Applies at the next start. Default is **medium** (best
      balance for 30 fps); **high** and **ultra** also run but do more CPU work.
    - **Take screenshot**, **Save telemetry**, **Quit to home menu**.
+   - The launcher borrows a Pip-Boy/CRT look: rounded green bezel with corner screws, glass border, scanlines, a light
+     phosphor grille and vignette. The retired **Skip intro** switch is no longer in the menu (the legacy `intro` key is
+     still accepted in `megaton.ini`).
 
 5. **Updating manually (fallback).** If the console is offline or you prefer DBI: download the new `fo3.nsp` from the
    [latest release](https://github.com/jose-guilherme93/megaton/releases/latest) and install it over the old one. Your
@@ -245,17 +253,28 @@ mapa inteiro/DLCs ainda não foram testados de ponta a ponta.
    `sdmc:/switch/megaton/mesa-cache/`.
 
 4. **Menu do launcher:** dentro do jogo, aperte **L + R + direcional para cima**. Feche com **B** ou o mesmo combo.
+   O launcher tem três abas estilo Pip-Boy: troque com **L / R**, ande com **Cima / Baixo**, mude um valor com
+   **Esquerda / Direita**, confirme com **A**, feche com **B**.
 
+   - **GAME** — **Resume game**, **Update NSP**, **Quit to home menu** (aperte **A** duas vezes para confirmar).
+   - **GRAPHICS** — **Graphics preset**, **Frame limit**, **Antialiasing**.
+   - **TELEMETRY** — **Stats overlay**, **Take screenshot**, **Save telemetry**.
    - **Update NSP** — verifica a última release do GitHub ao iniciar o jogo. Se houver uma release mais nova, aparece um
      banner no topo do launcher; selecione **Update NSP** e aperte **A** para baixar o `fo3.nsp`, instalar por cima e
      reiniciar. Se estiver em dia, mostra **UP TO DATE**; **A** força uma nova checagem. Precisa de Wi-Fi/internet no
      console e do NSP instalado no **cartão SD** (Atmosphère + sigpatches). Se estiver sem internet, conecte o Wi-Fi e
      aperte **A** de novo — o banner mostra o motivo do erro.
-   - **Frame limit** — deixe em **30** (já é o padrão) para ficar travado em 30 fps.
-   - **Graphics preset** — padrão **medium** (melhor equilíbrio para 30 fps); **high** e **ultra** funcionam, mas exigem
-     mais da CPU.
-   - **FPS counter**, **Stats overlay**, **Antialiasing**, **Skip intro**, **Take screenshot**, **Save telemetry**,
-     **Quit to home menu**.
+   - **Stats overlay** — aperte **A** ou **Esquerda / Direita** para ligar ou desligar. Enquanto está ligado, abre
+     opções aninhadas para **FPS**, **Frame time**, **GPU time**, **Memory**, **Clocks**, **Shaders** e **Display**;
+     cada campo pode ser ligado/desligado separadamente. O overlay aparece no canto superior esquerdo durante o jogo.
+   - **Frame limit** — off / **30** / 60. **30 é o padrão e o recomendado** para 30 fps estáveis.
+   - **Antialiasing** — off / FXAA / FXAA + sharpening.
+   - **Graphics preset** — low / medium / **high** / ultra. Aplica na próxima inicialização. O padrão é **medium**
+     (melhor equilíbrio para 30 fps); **high** e **ultra** funcionam, mas exigem mais da CPU.
+   - **Take screenshot**, **Save telemetry**, **Quit to home menu**.
+   - O visual do launcher imita um Pip-Boy/CRT: moldura verde arredondada com parafusos nos cantos, borda de vidro,
+     scanlines, grade de fósforo suave e vinheta. O antigo **Skip intro** saiu do menu (a chave legada `intro` continua
+     aceita no `megaton.ini`).
 
 5. **Atualização manual (se preferir ou estiver sem internet):** baixe o `fo3.nsp` novo da
    [última release](https://github.com/jose-guilherme93/megaton/releases/latest) e instale por cima pelo DBI. Seus saves e

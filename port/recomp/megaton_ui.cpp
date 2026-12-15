@@ -1,9 +1,12 @@
-// Megaton's in-game menu (see megaton_ui.h). A 960x540 BGRA screen: header, the option list, one status line. Drawn
-// with a 5x7 bitmap font so it needs no texture, no shader and no D3D9 state from the game.
+// Megaton's in-game menu (see megaton_ui.h). A 960x540 BGRA screen styled like a green phosphor CRT/Pip-Boy terminal:
+// rounded dark bezel, rounded glass screen with scanlines/phosphor mask/vignette, three tabbed pages, a nested stats
+// dropdown and a status line. Drawn with a 5x7 bitmap font so it needs no texture, no shader and no D3D9 state from the
+// game.
 #include "megaton_ui.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -14,14 +17,15 @@
 namespace {
 
 const uint32_t kW = 960, kH = 540;                   // the menu
-const uint32_t kStatsW = 480, kStatsH = 148;         // the stats panel (1:1 at the top-left)
+const uint32_t kStatsW = 480, kStatsMaxH = 200;      // the stats panel (1:1 at the top-left; height follows fields)
 constexpr uint32_t rgb(uint32_t r, uint32_t g, uint32_t b) { return 0xff000000u | (r << 16) | (g << 8) | b; }
 // Phosphor green CRT palette: near-black green screen, monochrome green type, inverted bright selection bar.
-// Amber/red are used only for update warnings so they read at a glance.
+// Amber/red are used only for update warnings and compile notices so they read at a glance.
 const uint32_t kBg = rgb(3, 11, 7), kPanel = rgb(6, 24, 14), kInk = rgb(2, 10, 6),
                kPhosHi = rgb(150, 255, 190), kPhos = rgb(74, 232, 142), kPhosDim = rgb(42, 156, 96),
                kPhosFaint = rgb(22, 78, 48), kLine = rgb(25, 92, 56), kRowLine = rgb(10, 35, 21),
                kWarn = rgb(255, 202, 76), kErr = rgb(255, 104, 84);
+const uint32_t kBezel = rgb(11, 27, 18), kBezelHi = rgb(34, 74, 52), kBezelLo = rgb(4, 12, 8), kGlassEdge = rgb(64, 194, 124);
 
 // 5x7 glyphs, one byte per row, bit 4 is the leftmost column. Uppercase only: lowercase is folded in glyph_for.
 struct Glyph { char c; uint8_t rows[7]; };
@@ -115,26 +119,168 @@ void draw_text_glow(uint32_t* px, int sw, int sh, int x, int y, int scale, uint3
     draw_text(px, sw, sh, x, y, scale, c, t);
 }
 
-// dark-green CRT background: a faint radial glow in the middle falling off to nearly black at the corners
-void draw_background(uint32_t* px)
+void draw_line_thick(uint32_t* px, int sw, int sh, int x0, int y0, int x1, int y1, int t, uint32_t c)
 {
-    const int cx = (int)kW / 2, cy = (int)kH / 2;
-    for (int y = 0; y < (int)kH; ++y)
+    const int dx = std::abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+    const int dy = -std::abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+    for (;;)
     {
-        uint32_t* row = px + (size_t)y * kW;
-        const int dy = y - cy, dy2 = dy * dy;
-        for (int x = 0; x < (int)kW; ++x)
+        fill_rect(px, sw, sh, x0 - t / 2, y0 - t / 2, t, t, c);
+        if (x0 == x1 && y0 == y1) break;
+        const int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+}
+
+// horizontal inset of each row of a rounded rectangle (r must be <= h/2)
+int rr_inset(int row, int h, int r)
+{
+    if (r <= 0 || h <= 0) return 0;
+    if (r > h / 2) r = h / 2;
+    int dy;
+    if (row < r)
+        dy = r - row;
+    else if (row >= h - r)
+        dy = row - (h - r - 1);
+    else
+        return 0;
+    int dx = 0;
+    while (dx < r && (r - dx) * (r - dx) + dy * dy > r * r) ++dx;
+    return dx;
+}
+
+void fill_rrect(uint32_t* px, int sw, int sh, int x, int y, int w, int h, int r, uint32_t c)
+{
+    for (int row = 0; row < h; ++row)
+    {
+        const int inset = rr_inset(row, h, r);
+        fill_rect(px, sw, sh, x + inset, y + row, w - 2 * inset, 1, c);
+    }
+}
+
+void stroke_rrect(uint32_t* px, int sw, int sh, int x, int y, int w, int h, int r, int t, uint32_t c)
+{
+    if (t <= 0 || w <= 0 || h <= 0) return;
+    for (int row = 0; row < h; ++row)
+    {
+        const int o = rr_inset(row, h, r);
+        const int x0 = x + o, x1 = x + w - o;
+        if (x1 <= x0) continue;
+        if (row < t || row >= h - t)
         {
+            fill_rect(px, sw, sh, x0, y + row, x1 - x0, 1, c);
+            continue;
+        }
+        const int ih = h - 2 * t;
+        if (ih <= 0) continue;
+        const int ir = r > t ? r - t : 0;
+        const int i = rr_inset(row - t, ih, ir);
+        const int ix0 = x + t + i, ix1 = x + w - t - i;
+        if (ix0 > x0) fill_rect(px, sw, sh, x0, y + row, ix0 - x0, 1, c);
+        if (x1 > ix1) fill_rect(px, sw, sh, ix1, y + row, x1 - ix1, 1, c);
+    }
+}
+
+void fill_circle(uint32_t* px, int sw, int sh, int cx, int cy, int rad, uint32_t c)
+{
+    for (int dy = -rad; dy <= rad; ++dy)
+        for (int dx = -rad; dx <= rad; ++dx)
+            if (dx * dx + dy * dy <= rad * rad)
+            {
+                const int x = cx + dx, y = cy + dy;
+                if (x >= 0 && x < sw && y >= 0 && y < sh) px[(size_t)y * sw + x] = c;
+            }
+}
+
+void draw_screw(uint32_t* px, int sw, int sh, int cx, int cy)
+{
+    fill_circle(px, sw, sh, cx, cy, 4, kBezelLo);
+    fill_circle(px, sw, sh, cx, cy, 3, rgb(40, 86, 60));
+    fill_rect(px, sw, sh, cx - 1, cy - 3, 2, 1, rgb(64, 122, 88));
+    fill_rect(px, sw, sh, cx - 3, cy, 6, 1, rgb(5, 13, 9));
+    fill_rect(px, sw, sh, cx, cy - 3, 1, 6, rgb(5, 13, 9));
+}
+
+void draw_checkbox(uint32_t* px, int sw, int sh, int x, int y, int size, bool on, uint32_t edge, uint32_t mark)
+{
+    outline_rect(px, sw, sh, x, y, size, size, 2, edge);
+    if (on)
+    {
+        draw_line_thick(px, sw, sh, x + 3, y + 7, x + 6, y + 10, 2, mark);
+        draw_line_thick(px, sw, sh, x + 6, y + 10, x + 11, y + 4, 2, mark);
+    }
+}
+
+void draw_chevron(uint32_t* px, int sw, int sh, int x, int y, bool down, uint32_t c)
+{
+    if (down)
+    {
+        draw_line_thick(px, sw, sh, x, y, x + 4, y + 4, 2, c);
+        draw_line_thick(px, sw, sh, x + 8, y, x + 4, y + 4, 2, c);
+    }
+    else
+    {
+        draw_line_thick(px, sw, sh, x, y, x + 4, y + 4, 2, c);
+        draw_line_thick(px, sw, sh, x, y + 8, x + 4, y + 4, 2, c);
+    }
+}
+
+// dark-green CRT background inside the rounded glass: a faint radial glow in the middle falling off to nearly black
+void draw_screen_bg(uint32_t* px, int W, int H, int sx, int sy, int sw, int sh, int sr)
+{
+    const int cx = sx + sw / 2, cy = sy + sh / 2;
+    for (int row = 0; row < sh; ++row)
+    {
+        const int y = sy + row;
+        if (y < 0 || y >= H) continue;
+        const int inset = rr_inset(row, sh, sr);
+        uint32_t* out = px + (size_t)y * W;
+        const int dy = y - cy, dy2 = dy * dy;
+        for (int x = sx + inset; x < sx + sw - inset; ++x)
+        {
+            if (x < 0 || x >= W) continue;
             const int dx = x - cx;
             int f = 256 - (dx * dx + dy2) / 2600;
             if (f < 64) f = 64;
             const uint32_t r = (4u * (uint32_t)f) >> 8, g = (17u * (uint32_t)f) >> 8, b = (10u * (uint32_t)f) >> 8;
-            row[x] = 0xff000000u | (r << 16) | (g << 8) | b;
+            out[x] = 0xff000000u | (r << 16) | (g << 8) | b;
         }
     }
 }
 
-// CRT scanlines over the finished picture: every `step`th row keeps about 81% brightness
+// simple CRT filter inside the rounded glass: every third scanline dimmed, a faint vertical phosphor grille, and a
+// gentle vignette toward the curved corners. Applied only when the menu redraws (input changes), never per frame.
+void draw_crt_filter(uint32_t* px, int W, int H, int sx, int sy, int sw, int sh, int sr)
+{
+    const int cy2 = 2 * sy + sh - 1, cx2 = 2 * sx + sw - 1;
+    for (int row = 0; row < sh; ++row)
+    {
+        const int y = sy + row;
+        if (y < 0 || y >= H) continue;
+        const int inset = rr_inset(row, sh, sr);
+        const int vy = (int)(((long long)(2 * y - cy2) * 256) / sh);
+        const int vy2 = vy * vy;
+        const int rowf = (row % 3 == 2) ? 206 : 256;
+        uint32_t* out = px + (size_t)y * W;
+        for (int x = sx + inset; x < sx + sw - inset; ++x)
+        {
+            if (x < 0 || x >= W) continue;
+            const int vx = (int)(((long long)(2 * x - cx2) * 256) / sw);
+            const int d2 = vx * vx + vy2;
+            int vig = 256 - (int)(((long long)d2 * 26) >> 16);
+            if (vig < 180) vig = 180;
+            const int colf = (((x - sx) % 3) == 0) ? 236 : 256;
+            const int f = (((rowf * colf) >> 8) * vig) >> 8;
+            const uint32_t c = out[x];
+            out[x] = (c & 0xff000000u) | ((((c >> 16) & 0xffu) * (uint32_t)f >> 8) << 16) |
+                     ((((c >> 8) & 0xffu) * (uint32_t)f >> 8) << 8) | (((c & 0xffu) * (uint32_t)f) >> 8);
+        }
+    }
+}
+
+// CRT scanlines over the small stats panel (kept subtle so the numbers stay easy to read)
 void draw_scanlines(uint32_t* px, int sw, int sh, int step)
 {
     for (int y = step - 1; y < sh; y += step)
@@ -156,8 +302,12 @@ void draw_scanlines(uint32_t* px, int sw, int sh, int step)
 // while megaton_input() is still holding the lock; a plain mutex deadlocked the launcher thread there.
 std::recursive_mutex g_mx;
 bool g_open = false;
+#ifdef MEGATON_DEV_LAUNCHER_ONLY
 bool g_launcher_only = false;                        // developer-only: menu without a game (megaton_launcher_only)
-int g_sel = 0;
+#endif
+int g_tab = 0;
+int g_row[3] = {0, 0, 0};
+bool g_quit_armed = false;
 uint64_t g_version = 1;
 bool g_dirty = true;
 std::string g_status;
@@ -168,16 +318,68 @@ int g_fps_shown = -1;
 MegatonStats g_stats;
 MegatonUpdateInfo g_update;
 bool g_stats_on = false;
-double g_stats_t0 = 0;
 std::string g_stats_last;
+uint32_t g_stats_cur_h = 40;
 std::vector<uint32_t> g_px((size_t)kW * kH, kBg);
-std::vector<uint32_t> g_stats_px((size_t)kStatsW * kStatsH, kBg);
+std::vector<uint32_t> g_stats_px((size_t)kStatsW * kStatsMaxH, kBg);
 MegatonHost g_host{};
 
-enum Item { kResume, kUpdate, kFps, kStats, kLimit, kAA, kIntro, kGraphics, kScreenshot, kTelemetry, kQuit, kCount };
-const char* const kLabels[kCount] = {"RESUME GAME", "UPDATE NSP", "FPS COUNTER",  "STATS OVERLAY", "FRAME LIMIT",
-                                     "ANTIALIASING", "SKIP INTRO", "GRAPHICS PRESET", "TAKE SCREENSHOT",
-                                     "SAVE TELEMETRY", "QUIT TO HOME MENU"};
+enum Tab { kTabGame, kTabGraphics, kTabTelemetry, kTabCount };
+const char* const kTabLabels[kTabCount] = {"GAME", "GRAPHICS", "TELEMETRY"};
+
+enum Item
+{
+    kResume,
+    kUpdate,
+    kQuit,
+    kGraphics,
+    kLimit,
+    kAA,
+    kStats,
+    kStatsFps,
+    kStatsFrame,
+    kStatsGpu,
+    kStatsMem,
+    kStatsClocks,
+    kStatsShaders,
+    kStatsDisplay,
+    kScreenshot,
+    kTelemetry,
+    kCount
+};
+const char* const kLabels[kCount] = {
+    "RESUME GAME",    "UPDATE NSP",     "QUIT TO HOME MENU", "GRAPHICS PRESET", "FRAME LIMIT",    "ANTIALIASING",
+    "STATS OVERLAY",  "FPS",            "FRAME TIME",        "GPU TIME",        "MEMORY",         "CLOCKS",
+    "SHADERS",        "DISPLAY",        "TAKE SCREENSHOT",   "SAVE TELEMETRY",
+};
+
+static const Item kGameItems[] = {kResume, kUpdate, kQuit};
+static const Item kGraphicsItems[] = {kGraphics, kLimit, kAA};
+static const Item kTelemetryClosed[] = {kStats, kScreenshot, kTelemetry};
+static const Item kTelemetryOpen[] = {kStats,  kStatsFps,  kStatsFrame, kStatsGpu, kStatsMem,
+                                      kStatsClocks, kStatsShaders, kStatsDisplay, kScreenshot, kTelemetry};
+
+struct StatChild
+{
+    Item item;
+    const char* key;
+    const char* name;
+};
+const StatChild kStatChildren[] = {
+    {kStatsFps, "stats_fps", "fps"},           {kStatsFrame, "stats_frame", "frame time"},
+    {kStatsGpu, "stats_gpu", "gpu time"},      {kStatsMem, "stats_mem", "memory"},
+    {kStatsClocks, "stats_clocks", "clocks"},  {kStatsShaders, "stats_shaders", "shaders"},
+    {kStatsDisplay, "stats_display", "display"},
+};
+
+bool is_stats_child(Item it) { return it >= kStatsFps && it <= kStatsDisplay; }
+
+const StatChild* child_info(Item it)
+{
+    for (const StatChild& c : kStatChildren)
+        if (c.item == it) return &c;
+    return nullptr;
+}
 
 bool same_update(const MegatonUpdateInfo& a, const MegatonUpdateInfo& b)
 {
@@ -211,15 +413,64 @@ void set_setting(const char* key, const char* v)
 {
     if (g_host.set) g_host.set(key, v);
 }
+bool setting_on(const char* key)
+{
+    const std::string v = setting(key);
+    return v.empty() || v != "0";
+}
+bool stats_master_on() { return setting("stats") == "1"; }
+
 std::string upper(std::string s)
 {
     for (char& c : s)
         if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
     return s;
 }
-std::string value_of(int item)
+
+void visible_items(const Item** out, int* count)
 {
-    if (item == kResume) return g_launcher_only ? "NO GAME" : "";
+    if (g_tab == kTabGame)
+    {
+        *out = kGameItems;
+        *count = (int)(sizeof kGameItems / sizeof kGameItems[0]);
+    }
+    else if (g_tab == kTabGraphics)
+    {
+        *out = kGraphicsItems;
+        *count = (int)(sizeof kGraphicsItems / sizeof kGraphicsItems[0]);
+    }
+    else if (stats_master_on())
+    {
+        *out = kTelemetryOpen;
+        *count = (int)(sizeof kTelemetryOpen / sizeof kTelemetryOpen[0]);
+    }
+    else
+    {
+        *out = kTelemetryClosed;
+        *count = (int)(sizeof kTelemetryClosed / sizeof kTelemetryClosed[0]);
+    }
+}
+
+Item current_item()
+{
+    const Item* items = nullptr;
+    int n = 0;
+    visible_items(&items, &n);
+    int& row = g_row[g_tab];
+    if (row < 0) row = 0;
+    if (row >= n) row = n - 1;
+    return n > 0 ? items[row] : kResume;
+}
+
+std::string value_of(Item item)
+{
+    if (item == kResume)
+    {
+#ifdef MEGATON_DEV_LAUNCHER_ONLY
+        if (g_launcher_only) return "NO GAME";
+#endif
+        return "";
+    }
     if (item == kUpdate)
     {
         char b[64];
@@ -239,8 +490,6 @@ std::string value_of(int item)
             default: return "CHECK NOW";
         }
     }
-    if (item == kFps) return setting("show_fps") == "0" ? "OFF" : "ON";
-    if (item == kStats) return setting("stats") == "1" ? "ON" : "OFF";
     if (item == kLimit)
     {
         const std::string v = setting("fps_limit");
@@ -253,7 +502,6 @@ std::string value_of(int item)
         if (v == "fxaa+") return "FXAA + SHARP";
         return "FXAA";
     }
-    if (item == kIntro) return setting("intro") == "0" ? "OFF" : "ON";
     if (item == kGraphics)
     {
         std::string g = upper(setting("graphics"));
@@ -261,58 +509,70 @@ std::string value_of(int item)
     }
     return "";
 }
+
 void status(const std::string& s)
 {
     g_status = s;
     g_dirty = true;
 }
-const char* next_graphics()
+
+const char* next_graphics(int dir)
 {
     static const char* const order[] = {"low", "medium", "high", "ultra"};
     const std::string cur = setting("graphics");
     for (int i = 0; i < 4; ++i)
-        if (cur == order[i]) return order[(i + 1) % 4];
+        if (cur == order[i]) return order[(i + (dir < 0 ? 3 : 1)) % 4];
     return order[1];
 }
-void cycle(int dir)
+
+void change_item(int dir)
 {
-    if (g_sel == kFps)
+    const Item item = current_item();
+    if (item == kStats)
     {
-        const bool on = setting("show_fps") != "0";
-        set_setting("show_fps", on ? "0" : "1");
-        status(on ? "fps counter off" : "fps counter on");
-    }
-    else if (g_sel == kLimit)
-    {
-        const std::string cur = setting("fps_limit");
-        const char* next = (cur.empty() || cur == "0") ? "30" : cur == "30" ? "60" : "0";
-        set_setting("fps_limit", next);
-        status(!strcmp(next, "0") ? "frame limit off" : std::string("frame limit ") + next + " fps");
-    }
-    else if (g_sel == kStats)
-    {
-        const bool on = setting("stats") == "1";
+        const bool on = stats_master_on();
         set_setting("stats", on ? "0" : "1");
         g_stats_on = !on;
+        g_row[kTabTelemetry] = 0;
+        g_stats_last.clear();
         g_dirty = true;
         status(on ? "stats overlay off" : "stats overlay on");
     }
-    else if (g_sel == kAA)
+    else if (is_stats_child(item))
+    {
+        const StatChild* c = child_info(item);
+        if (!c) return;
+        const bool on = setting_on(c->key);
+        set_setting(c->key, on ? "0" : "1");
+        g_stats_last.clear();
+        g_dirty = true;
+        status(std::string("stats field ") + c->name + (on ? " off" : " on"));
+    }
+    else if (item == kLimit)
+    {
+        const std::string cur = setting("fps_limit");
+        const char* next;
+        if (dir < 0)
+            next = cur == "0" ? "60" : cur == "60" ? "30" : "0";
+        else
+            next = (cur.empty() || cur == "0") ? "30" : cur == "30" ? "60" : "0";
+        set_setting("fps_limit", next);
+        status(!strcmp(next, "0") ? "frame limit off" : std::string("frame limit ") + next + " fps");
+    }
+    else if (item == kAA)
     {
         const std::string cur = setting("aa");
-        const char* next = cur == "off" ? "fxaa" : cur == "fxaa" ? "fxaa+" : "off";
+        const char* next;
+        if (dir < 0)
+            next = cur == "off" ? "fxaa+" : cur == "fxaa+" ? "fxaa" : "off";
+        else
+            next = cur == "off" ? "fxaa" : cur == "fxaa" ? "fxaa+" : "off";
         set_setting("aa", next);
         status(!strcmp(next, "off") ? "antialiasing off" : !strcmp(next, "fxaa") ? "FXAA on" : "FXAA + sharpening on");
     }
-    else if (g_sel == kIntro)
+    else if (item == kGraphics)
     {
-        const bool on = setting("intro") != "0";
-        set_setting("intro", on ? "0" : "1");
-        status(on ? "intro movie will play (next start)" : "intro movie skipped (next start)");
-    }
-    else if (g_sel == kGraphics && dir != 0)
-    {
-        const char* g = next_graphics();
+        const char* g = next_graphics(dir);
         set_setting("graphics", g);
         status(std::string("graphics preset: ") + upper(g) + " (restart the game to apply)");
     }
@@ -320,27 +580,35 @@ void cycle(int dir)
 
 void do_action()
 {
-    static bool quit_armed = false;
-    switch (g_sel)
+    const Item item = current_item();
+    if (item != kQuit) g_quit_armed = false;
+    switch (item)
     {
         case kResume:
+#ifdef MEGATON_DEV_LAUNCHER_ONLY
             if (g_launcher_only)
             {
                 status("dev launcher only: no game is running");
                 break;
             }
+#endif
             g_open = false;
             g_dirty = true;
             break;
         case kUpdate:
             if (g_host.update_action) g_host.update_action();
             break;
-        case kFps:
-        case kStats:
+        case kGraphics:
         case kLimit:
         case kAA:
-        case kIntro:
-        case kGraphics: cycle(1); break;
+        case kStats:
+        case kStatsFps:
+        case kStatsFrame:
+        case kStatsGpu:
+        case kStatsMem:
+        case kStatsClocks:
+        case kStatsShaders:
+        case kStatsDisplay: change_item(1); break;
         case kScreenshot:
             if (g_host.screenshot) g_host.screenshot();
             break;
@@ -348,9 +616,9 @@ void do_action()
             if (g_host.save_telemetry) g_host.save_telemetry();
             break;
         case kQuit:
-            if (!quit_armed)
+            if (!g_quit_armed)
             {
-                quit_armed = true;
+                g_quit_armed = true;
                 status("press A again to quit (unsaved progress is lost)");
             }
             else if (g_host.quit)
@@ -358,46 +626,44 @@ void do_action()
             break;
         default: break;
     }
-    if (g_sel != kQuit) quit_armed = false;
 }
 
-void draw()
+void draw_menu()
 {
     uint32_t* px = g_px.data();
     const int W = (int)kW, H = (int)kH;
-    draw_background(px);
 
-    // CRT frame: double border, bright corner brackets, subtle tick marks along the top
-    outline_rect(px, W, H, 12, 10, W - 24, H - 20, 2, kLine);
-    outline_rect(px, W, H, 17, 15, W - 34, H - 30, 1, kPhosFaint);
-    fill_rect(px, W, H, 12, 10, 34, 3, kPhos);
-    fill_rect(px, W, H, 12, 10, 3, 26, kPhos);
-    fill_rect(px, W, H, W - 46, 10, 34, 3, kPhos);
-    fill_rect(px, W, H, W - 15, 10, 3, 26, kPhos);
-    fill_rect(px, W, H, 12, H - 13, 34, 3, kPhos);
-    fill_rect(px, W, H, 12, H - 36, 3, 26, kPhos);
-    fill_rect(px, W, H, W - 46, H - 13, 34, 3, kPhos);
-    fill_rect(px, W, H, W - 15, H - 36, 3, 26, kPhos);
-    for (int i = 0; i < 10; ++i) fill_rect(px, W, H, 88 + i * 20, 15, 10, 1, kPhosFaint);
+    // Pip-Boy-style housing: rounded dark-green bezel with a raised rim, corner screws and a recessed glass screen.
+    const int sx = 18, sy = 10, sw = W - 36, sh = H - 20, sr = 26;
+    fill_rect(px, W, H, 0, 0, W, H, rgb(1, 4, 3));
+    fill_rrect(px, W, H, 1, 1, W - 2, H - 2, 30, kBezel);
+    stroke_rrect(px, W, H, 1, 1, W - 2, H - 2, 30, 2, kBezelHi);
+    stroke_rrect(px, W, H, 3, 3, W - 6, H - 6, 28, 1, rgb(17, 40, 28));
+    fill_rrect(px, W, H, sx - 5, sy - 5, sw + 10, sh + 10, sr + 5, kBezelLo);
+    stroke_rrect(px, W, H, sx - 4, sy - 4, sw + 8, sh + 8, sr + 4, 1, rgb(28, 68, 46));
+    draw_screen_bg(px, W, H, sx, sy, sw, sh, sr);
 
     // header: title, version box, game/display line
-    draw_text_glow(px, W, H, 38, 20, 4, kPhosHi, kPhosFaint, g_host.title ? g_host.title : "MEGATON");
+    draw_text_glow(px, W, H, 40, 20, 4, kPhosHi, kPhosFaint, g_host.title ? g_host.title : "MEGATON");
     if (g_host.version)
     {
         const int tw = text_width(2, g_host.version);
-        const int bx = W - 38 - tw - 20;
-        fill_rect(px, W, H, bx, 22, tw + 20, 26, kPanel);
-        outline_rect(px, W, H, bx, 22, tw + 20, 26, 1, kLine);
+        const int bx = W - 40 - tw - 20;
+        fill_rrect(px, W, H, bx, 22, tw + 20, 26, 6, kPanel);
+        stroke_rrect(px, W, H, bx, 22, tw + 20, 26, 6, 1, kLine);
         draw_text(px, W, H, bx + 10, 29, 2, kPhos, g_host.version);
     }
     char info[160];
+#ifdef MEGATON_DEV_LAUNCHER_ONLY
     if (g_launcher_only)
-        snprintf(info, sizeof info, "FALLOUT 3 1.7.0.3   %ux%u   %d FPS   DEV LAUNCHER (NO GAME FILES)", g_w, g_h, (int)(g_fps + 0.5));
+        snprintf(info, sizeof info, "FALLOUT 3 1.7.0.3   %ux%u   %d FPS   DEV LAUNCHER (NO GAME FILES)", g_w, g_h,
+                 (int)(g_fps + 0.5));
     else
+#endif
         snprintf(info, sizeof info, "FALLOUT 3 1.7.0.3   %ux%u   %d FPS", g_w, g_h, (int)(g_fps + 0.5));
-    draw_text(px, W, H, 38, 62, 2, kPhosDim, info);
-    fill_rect(px, W, H, 38, 86, W - 76, 1, kLine);
-    fill_rect(px, W, H, 38, 85, 96, 2, kPhos);
+    draw_text(px, W, H, 40, 62, 2, kPhosDim, info);
+    fill_rect(px, W, H, 40, 86, W - 80, 1, kLine);
+    fill_rect(px, W, H, 40, 85, 96, 2, kPhos);
     for (int i = 0; i < 8; ++i) fill_rect(px, W, H, W - 46 - i * 12, 85, 6, 2, kPhosFaint);
 
     // The update banner: a full-width strip under the header whenever a release is available, in progress, done or
@@ -405,7 +671,7 @@ void draw()
     const bool banner = update_banner_visible();
     if (banner)
     {
-        const int bx = 38, by = 94, bw = W - 76, bh = 42;
+        const int bx = 40, by = 94, bw = W - 80, bh = 42;
         uint32_t edge = kPhos, fillc = kPanel, fg = kPhosHi;
         int progress = -1;
         char text[128] = {};
@@ -414,7 +680,7 @@ void draw()
         {
             case MEGATON_UPDATE_AVAILABLE:
                 edge = kPhos;
-                snprintf(text, sizeof text, "NEW RELEASE %s AVAILABLE - SELECT UPDATE NSP BELOW", tag.c_str());
+                snprintf(text, sizeof text, "NEW RELEASE %s AVAILABLE - UPDATE NSP (GAME TAB)", tag.c_str());
                 break;
             case MEGATON_UPDATE_DOWNLOADING:
                 edge = kPhos;
@@ -437,14 +703,14 @@ void draw()
             default:
                 edge = kErr;
                 fg = kErr;
-                snprintf(text, sizeof text, "UPDATE FAILED: %s",
+                snprintf(text, sizeof text, "UPDATE FAILED: %.100s",
                          g_update.message[0] ? g_update.message : "SELECT UPDATE NSP TO TRY AGAIN");
                 break;
         }
         if (strlen(text) > 69) text[69] = 0;
-        fill_rect(px, W, H, bx, by, bw, bh, fillc);
-        outline_rect(px, W, H, bx, by, bw, bh, 2, edge);
-        if (fillc != kPhos) fill_rect(px, W, H, bx + 5, by + 5, 5, bh - 10, edge);
+        fill_rrect(px, W, H, bx, by, bw, bh, 6, fillc);
+        stroke_rrect(px, W, H, bx, by, bw, bh, 6, 2, edge);
+        if (fillc != kPhos) fill_rect(px, W, H, bx + 6, by + 6, 5, bh - 12, edge);
         draw_text(px, W, H, bx + 20, by + 11, 2, fg, text);
         if (progress >= 0 && fillc != kPhos)
         {
@@ -454,43 +720,142 @@ void draw()
         }
     }
 
-    const int y0 = banner ? 148 : 104;
-    const int box_y = y0 - 8, box_h = kCount * 27 + 2;
-    fill_rect(px, W, H, 30, box_y, W - 60, box_h, rgb(4, 16, 10));
-    outline_rect(px, W, H, 30, box_y, W - 60, box_h, 2, kLine);
-    fill_rect(px, W, H, 30, box_y, 18, 2, kPhos);
-    fill_rect(px, W, H, W - 48, box_y + box_h - 2, 18, 2, kPhos);
-
-    for (int i = 0; i < kCount; ++i)
+    // Pip-Boy tab bar: three pages (Game, Graphics, Telemetry), switched with L/R.
+    const int tab_y = banner ? 144 : 96;
+    const int tab_h = 28;
+    const int tabs_x = 30, tabs_w = W - 60, tab_gap = 6;
+    const int tab_w = (tabs_w - tab_gap * (kTabCount - 1)) / kTabCount;
+    for (int i = 0; i < kTabCount; ++i)
     {
-        const int y = y0 + i * 27;
-        const bool sel = i == g_sel;
+        const int x = tabs_x + i * (tab_w + tab_gap);
+        const bool active = i == g_tab;
+        if (active)
+        {
+            fill_rrect(px, W, H, x, tab_y, tab_w, tab_h, 6, kPhos);
+            stroke_rrect(px, W, H, x, tab_y, tab_w, tab_h, 6, 2, kPhosHi);
+        }
+        else
+        {
+            fill_rrect(px, W, H, x, tab_y, tab_w, tab_h, 6, kPanel);
+            stroke_rrect(px, W, H, x, tab_y, tab_w, tab_h, 6, 1, kLine);
+        }
+        const char* label = kTabLabels[i];
+        const int lw = text_width(2, label);
+        draw_text(px, W, H, x + (tab_w - lw) / 2, tab_y + 7, 2, active ? kInk : kPhosDim, label);
+    }
+
+    // content panel: fixed frame so switching tabs or opening the dropdown does not jump
+    const int box_x = 30, box_w = W - 60;
+    const int box_y = tab_y + tab_h + 6;
+    const int box_bottom = 438;
+    const int box_h = box_bottom - box_y;
+    fill_rrect(px, W, H, box_x, box_y, box_w, box_h, 10, rgb(4, 16, 10));
+    stroke_rrect(px, W, H, box_x, box_y, box_w, box_h, 10, 2, kLine);
+    fill_rect(px, W, H, box_x + 10, box_y, 22, 2, kPhos);
+    fill_rect(px, W, H, box_x + box_w - 32, box_y + box_h - 2, 22, 2, kPhos);
+
+    const Item* items = nullptr;
+    int n = 0;
+    visible_items(&items, &n);
+    if (g_row[g_tab] < 0) g_row[g_tab] = 0;
+    if (g_row[g_tab] >= n) g_row[g_tab] = n - 1;
+    const int sel_idx = g_row[g_tab];
+
+    int y = box_y + 12;
+    int top_no = 0;
+    int stats_header_y = -1;
+    int prev_child_y = -1;
+    for (int idx = 0; idx < n; ++idx)
+    {
+        const Item it = items[idx];
+        const bool child = is_stats_child(it);
+        const bool sel = idx == sel_idx;
+        const int pitch = child ? 22 : 27;
+        if (!child)
+        {
+            ++top_no;
+            if (it == kStats) stats_header_y = y;
+        }
         if (sel)
-            fill_rect(px, W, H, 34, y - 6, W - 68, 25, kPhos);
-        else if (i)
-            fill_rect(px, W, H, 38, y - 7, W - 76, 1, kRowLine);
+        {
+            if (child)
+                fill_rect(px, W, H, 34, y - 4, W - 68, 21, kPhos);
+            else
+                fill_rect(px, W, H, 34, y - 6, W - 68, 25, kPhos);
+        }
+        else if (!child && idx > 0)
+        {
+            fill_rect(px, W, H, 42, y - 7, W - 84, 1, kRowLine);
+        }
+
         const uint32_t lc = sel ? kInk : kPhos;
-        uint32_t vc = sel ? kInk : kPhosDim;
-        if (!sel && i == kUpdate && (g_update.state == MEGATON_UPDATE_AVAILABLE ||
-                                     g_update.state == MEGATON_UPDATE_DONE))
-            vc = kPhosHi;
-        char num[8];
-        snprintf(num, sizeof num, "%02d", i + 1);
-        draw_text(px, W, H, 56, y, 2, sel ? kInk : kPhosFaint, num);
-        if (sel) draw_text(px, W, H, 40, y, 2, kInk, ">");
-        draw_text(px, W, H, 84, y, 2, lc, kLabels[i]);
-        const std::string v = value_of(i);
-        if (!v.empty())
+        if (child)
         {
-            const int w = text_width(2, v.c_str());
-            draw_text(px, W, H, W - 46 - w, y, 2, vc, v.c_str());
+            const uint32_t bc = sel ? kInk : kLine;
+            const int top = y - 4;
+            if (prev_child_y < 0 && stats_header_y >= 0 && top > stats_header_y + 19)
+                fill_rect(px, W, H, 90, stats_header_y + 20, 1, top - (stats_header_y + 20), kLine);
+            fill_rect(px, W, H, 90, top, 1, 21, bc);
+            fill_rect(px, W, H, 90, y + 7, 14, 1, bc);
+            draw_text(px, W, H, 112, y, 2, lc, kLabels[it]);
         }
-        else if (i == kScreenshot || i == kTelemetry || i == kQuit)
+        else
         {
-            const char* hint = i == kQuit ? "A: EXIT" : "A: RUN";
-            const int w = text_width(2, hint);
-            draw_text(px, W, H, W - 46 - w, y, 2, sel ? kInk : kPhosDim, hint);
+            char num[16];
+            snprintf(num, sizeof num, "%02d", top_no);
+            draw_text(px, W, H, 56, y, 2, sel ? kInk : kPhosFaint, num);
+            if (sel) draw_text(px, W, H, 40, y, 2, kInk, ">");
+            draw_text(px, W, H, 84, y, 2, lc, kLabels[it]);
+            if (it == kStats)
+            {
+                const int cx = 84 + text_width(2, kLabels[it]) + 14;
+                draw_chevron(px, W, H, cx, y + 2, stats_master_on(), sel ? kInk : kPhos);
+            }
         }
+
+        if (it == kStats || child)
+        {
+            bool on;
+            if (child)
+            {
+                const StatChild* c = child_info(it);
+                on = c && setting_on(c->key);
+            }
+            else
+                on = stats_master_on();
+            const int cb_size = 14;
+            const int text_col = W - 46 - text_width(2, "OFF");
+            const int cb_x = text_col - 10 - cb_size;
+            const uint32_t edge = sel ? kInk : (on ? kPhos : kPhosDim);
+            const uint32_t mark = sel ? kInk : kPhosHi;
+            draw_checkbox(px, W, H, cb_x, y, cb_size, on, edge, mark);
+            const char* state = on ? "ON" : "OFF";
+            const int swid = text_width(2, state);
+            const int ox = text_col + (text_width(2, "OFF") - swid) / 2;
+            draw_text(px, W, H, ox, y, 2, sel ? kInk : (on ? kPhos : kPhosDim), state);
+        }
+        else
+        {
+            const std::string v = value_of(it);
+            if (!v.empty())
+            {
+                uint32_t vc = sel ? kInk : kPhosDim;
+                if (!sel && it == kUpdate &&
+                    (g_update.state == MEGATON_UPDATE_AVAILABLE || g_update.state == MEGATON_UPDATE_DONE))
+                    vc = kPhosHi;
+                const int vw = text_width(2, v.c_str());
+                draw_text(px, W, H, W - 46 - vw, y, 2, vc, v.c_str());
+            }
+            else if (it == kQuit || it == kScreenshot || it == kTelemetry)
+            {
+                const char* hint = it == kQuit ? "A: EXIT" : it == kScreenshot ? "A: RUN" : "A: SAVE";
+                const int hw = text_width(2, hint);
+                draw_text(px, W, H, W - 46 - hw, y, 2, sel ? kInk : kPhosDim, hint);
+            }
+        }
+        if (child) prev_child_y = y;
+        y += pitch;
+        if (child && idx + 1 < n && !is_stats_child(items[idx + 1])) y += 4;
     }
 
     // status/console line: wrapped once, prompt marker, bright on the first line
@@ -503,23 +868,129 @@ void draw()
             std::string part = s.substr(0, 72);
             const size_t sp = part.find_last_of(' ');
             if (s.size() > 72 && sp != std::string::npos && sp > 40) part = s.substr(0, sp);
-            if (line == 0) draw_text(px, W, H, 38, 458, 2, kPhosHi, ">");
-            draw_text(px, W, H, 56, 458 + line * 17, 2, line == 0 ? kPhosHi : kPhosDim, part.c_str());
+            if (line == 0) draw_text(px, W, H, 40, 458, 2, kPhosHi, ">");
+            draw_text(px, W, H, 58, 458 + line * 17, 2, line == 0 ? kPhosHi : kPhosDim, part.c_str());
             s = s.size() > part.size() ? s.substr(part.size() + (s[part.size()] == ' ' ? 1 : 0)) : std::string();
             ++line;
         }
     }
     else
-        draw_text(px, W, H, 38, 458, 2, kPhosFaint, "> AWAITING INPUT_");
+        draw_text(px, W, H, 40, 458, 2, kPhosFaint, "> AWAITING INPUT_");
 
-    fill_rect(px, W, H, 38, 500, W - 76, 1, kLine);
-    static const char* const kFooter = "UP/DOWN MOVE   LEFT/RIGHT CHANGE   A SELECT   B CLOSE";
+    fill_rect(px, W, H, 40, 500, W - 80, 1, kLine);
+    static const char* const kFooter = "L/R TAB   UP/DOWN MOVE   LEFT/RIGHT CHANGE   A SELECT   B CLOSE";
     const int fw = text_width(2, kFooter);
     draw_text(px, W, H, (W - fw) / 2, 508, 2, kPhosDim, kFooter);
 
-    draw_scanlines(px, W, H, 3);
+    // CRT filter over the glass, then a crisp bezel edge and the corner screws on top.
+    draw_crt_filter(px, W, H, sx, sy, sw, sh, sr);
+    stroke_rrect(px, W, H, sx, sy, sw, sh, sr, 2, kGlassEdge);
+    stroke_rrect(px, W, H, sx + 2, sy + 2, sw - 4, sh - 4, sr - 2, 1, rgb(22, 68, 43));
+    draw_screw(px, W, H, 12, 13);
+    draw_screw(px, W, H, W - 13, 13);
+    draw_screw(px, W, H, 12, H - 13);
+    draw_screw(px, W, H, W - 13, H - 13);
+
     g_dirty = false;
     ++g_version;
+}
+
+// the stats panel: each enabled field is one line (height follows the selected fields), redrawn at most four times a
+// second (each redraw is an upload). Master stats switch and child fields live in Telemetry > Stats overlay.
+void draw_stats()
+{
+    const bool fps_on = setting_on("stats_fps");
+    const bool frame_on = setting_on("stats_frame");
+    const bool gpu_on = setting_on("stats_gpu");
+    const bool mem_on = setting_on("stats_mem");
+    const bool clocks_on = setting_on("stats_clocks");
+    const bool shaders_on = setting_on("stats_shaders");
+    const bool display_on = setting_on("stats_display");
+
+    struct Line { char text[96]; uint32_t color; };
+    Line lines[8];
+    int n = 0;
+    auto add = [&](const char* text, uint32_t color) {
+        if (n >= 8) return;
+        snprintf(lines[n].text, sizeof lines[n].text, "%s", text);
+        lines[n].color = color;
+        ++n;
+    };
+    char b[96];
+    if (fps_on)
+    {
+        snprintf(b, sizeof b, "FPS %.1f", g_stats.fps);
+        add(b, kPhosHi);
+    }
+    if (frame_on)
+    {
+        snprintf(b, sizeof b, "FRAME %.1f MS  WORST %.0f MS", g_stats.frame_ms, g_stats.worst_ms);
+        add(b, kPhos);
+    }
+    if (gpu_on)
+    {
+        snprintf(b, sizeof b, "GPU %.1f MS  DRAWS %u", g_stats.gpu_ms, g_stats.draws);
+        add(b, kPhos);
+    }
+    if (mem_on)
+    {
+        snprintf(b, sizeof b, "HEAP %llu/%llu MB  PROC %llu MB", (unsigned long long)g_stats.heap_free_mb,
+                 (unsigned long long)g_stats.heap_total_mb, (unsigned long long)g_stats.proc_free_mb);
+        add(b, kPhosDim);
+    }
+    if (clocks_on)
+    {
+        snprintf(b, sizeof b, "CPU %u  GPU %u  EMC %u MHZ", g_stats.cpu_mhz, g_stats.gpu_mhz, g_stats.emc_mhz);
+        add(b, kPhosDim);
+    }
+    if (shaders_on)
+    {
+        if (g_stats.compiling)
+            snprintf(b, sizeof b, "COMPILING SHADER %u...", g_stats.shaders_compiled + 1);
+        else if (g_stats.first_run)
+            snprintf(b, sizeof b, "FIRST RUN: %u BUILT, CACHED NEXT", g_stats.shaders_compiled);
+        else
+            snprintf(b, sizeof b, "PIPES %u (%u NEW)  CACHE %u KB", g_stats.shaders_total, g_stats.shaders_compiled,
+                     g_stats.cache_kb);
+        add(b, g_stats.compiling ? kWarn : kPhosDim);
+    }
+    if (display_on)
+    {
+        if (g_stats.preset && g_stats.preset[0])
+            snprintf(b, sizeof b, "DISPLAY %ux%u  %s", g_stats.width, g_stats.height, g_stats.preset);
+        else
+            snprintf(b, sizeof b, "DISPLAY %ux%u", g_stats.width, g_stats.height);
+        add(b, kPhosDim);
+    }
+    if (n == 0) add("STATS: NO FIELDS SELECTED", kWarn);
+
+    const int W = (int)kStatsW;
+    const int H = n * 22 + 12;
+    g_stats_cur_h = (uint32_t)H;
+    uint32_t* px = g_stats_px.data();
+    std::fill(g_stats_px.begin(), g_stats_px.end(), rgb(1, 6, 4));
+    fill_rrect(px, W, H, 0, 0, W, H, 12, rgb(8, 22, 14));
+    stroke_rrect(px, W, H, 1, 1, W - 2, H - 2, 11, 1, kBezelHi);
+    fill_rrect(px, W, H, 4, 4, W - 8, H - 8, 8, kBg);
+    for (int i = 0; i < n; ++i) draw_text(px, W, H, 12, 8 + i * 22, 2, lines[i].color, lines[i].text);
+    draw_scanlines(px, W, H, 3);
+    stroke_rrect(px, W, H, 4, 4, W - 8, H - 8, 8, 2, kGlassEdge);
+    ++g_version;
+}
+
+std::string stats_signature()
+{
+    int flags = 0;
+    for (int i = 0; i < (int)(sizeof kStatChildren / sizeof kStatChildren[0]); ++i)
+        if (setting_on(kStatChildren[i].key)) flags |= 1 << i;
+    char b[256];
+    snprintf(b, sizeof b, "%d %.2f %.2f %.2f %.2f %u %u %u %llu %llu %llu %s %u %u %u %u %u %u %d %d", flags,
+             g_stats.fps, g_stats.frame_ms, g_stats.gpu_ms, g_stats.worst_ms, g_stats.draws, g_stats.width,
+             g_stats.height, (unsigned long long)g_stats.heap_free_mb, (unsigned long long)g_stats.heap_total_mb,
+             (unsigned long long)g_stats.proc_free_mb, g_stats.preset ? g_stats.preset : "", g_stats.cpu_mhz,
+             g_stats.gpu_mhz, g_stats.emc_mhz, g_stats.shaders_total, g_stats.shaders_compiled, g_stats.cache_kb,
+             g_stats.compiling ? 1 : 0, g_stats.first_run ? 1 : 0);
+    return b;
 }
 
 } // namespace
@@ -530,6 +1001,8 @@ void megaton_bind(const MegatonHost& host)
     g_host = host;
     g_update = MegatonUpdateInfo{};
     g_stats_on = host.get && host.get("stats") && !strcmp(host.get("stats"), "1");
+    g_stats_last.clear();
+    g_dirty = true;
 }
 
 bool megaton_open()
@@ -538,6 +1011,7 @@ bool megaton_open()
     return g_open;
 }
 
+#ifdef MEGATON_DEV_LAUNCHER_ONLY
 void megaton_launcher_only(bool on)
 {
     std::lock_guard<std::recursive_mutex> lk(g_mx);
@@ -545,12 +1019,17 @@ void megaton_launcher_only(bool on)
     if (on)
     {
         g_open = true;
-        g_sel = kResume;
+        g_tab = kTabGame;
+        g_row[kTabGame] = 0;
+        g_row[kTabGraphics] = 0;
+        g_row[kTabTelemetry] = 0;
+        g_quit_armed = false;
         g_status = "dev launcher only: no game files loaded";
         refresh_update();
         g_dirty = true;
     }
 }
+#endif
 
 void megaton_status(const char* text)
 {
@@ -586,13 +1065,8 @@ void megaton_input(const MegatonPad& pad)
     const bool combo_prev = prev.l && prev.r && prev.up;
     if (combo && !combo_prev)
     {
-        if (g_launcher_only)
-        {
-            status("dev launcher only: menu stays open");
-            prev = pad;
-            return;
-        }
         g_open = !g_open;
+        g_quit_armed = false;
         g_dirty = true;
         if (g_open)
         {
@@ -602,7 +1076,11 @@ void megaton_input(const MegatonPad& pad)
             if ((g_update.state == MEGATON_UPDATE_ERROR || g_update.state == MEGATON_UPDATE_IDLE) &&
                 g_host.update_action)
                 g_host.update_action();
-            if (g_update.state == MEGATON_UPDATE_AVAILABLE) g_sel = kUpdate;
+            if (g_update.state == MEGATON_UPDATE_AVAILABLE)
+            {
+                g_tab = kTabGame;
+                g_row[kTabGame] = 1;            // Update NSP
+            }
         }
         prev = pad;
         return;
@@ -612,58 +1090,56 @@ void megaton_input(const MegatonPad& pad)
         prev = pad;
         return;
     }
-    if (pad.up && !prev.up) { g_sel = (g_sel + kCount - 1) % kCount; g_dirty = true; }
-    if (pad.down && !prev.down) { g_sel = (g_sel + 1) % kCount; g_dirty = true; }
-    if (pad.left && !prev.left) cycle(-1);
-    if (pad.right && !prev.right) cycle(1);
-    if (pad.a && !prev.a) do_action();
-    if ((pad.b && !prev.b) || (pad.plus && !prev.plus))
+    if (pad.l && !prev.l)
     {
-        if (g_launcher_only)
-            status("dev launcher only: menu stays open");
-        else
+        g_tab = (g_tab + kTabCount - 1) % kTabCount;
+        g_quit_armed = false;
+        g_dirty = true;
+    }
+    if (pad.r && !prev.r)
+    {
+        g_tab = (g_tab + 1) % kTabCount;
+        g_quit_armed = false;
+        g_dirty = true;
+    }
+    const Item* items = nullptr;
+    int n = 0;
+    visible_items(&items, &n);
+    if (n > 0)
+    {
+        int& row = g_row[g_tab];
+        if (row >= n) row = n - 1;
+        if (pad.up && !prev.up)
         {
-            g_open = false;
+            row = (row + n - 1) % n;
+            g_quit_armed = false;
+            g_dirty = true;
+        }
+        if (pad.down && !prev.down)
+        {
+            row = (row + 1) % n;
+            g_quit_armed = false;
             g_dirty = true;
         }
     }
+    if (pad.left && !prev.left)
+    {
+        change_item(-1);
+        g_quit_armed = false;
+    }
+    if (pad.right && !prev.right)
+    {
+        change_item(1);
+        g_quit_armed = false;
+    }
+    if (pad.a && !prev.a) do_action();
+    if ((pad.b && !prev.b) || (pad.plus && !prev.plus))
+    {
+        g_open = false;
+        g_quit_armed = false;
+        g_dirty = true;
+    }
     prev = pad;
-}
-
-// the stats panel: four short lines, redrawn at most four times a second (each redraw is an upload)
-void draw_stats()
-{
-    uint32_t* px = g_stats_px.data();
-    const int W = (int)kStatsW, H = (int)kStatsH;
-    std::fill(g_stats_px.begin(), g_stats_px.end(), kBg);
-    outline_rect(px, W, H, 0, 0, W, H, 1, kLine);
-    fill_rect(px, W, H, 0, 0, W, 2, kPhos);
-    fill_rect(px, W, H, 0, H - 2, W, 2, kPhosFaint);
-    char l0[64], l1[64], l2[64], l3[64];
-    snprintf(l0, sizeof l0, "FPS %.1f  FRAME %.1f  WORST %.0f MS", g_stats.fps, g_stats.frame_ms, g_stats.worst_ms);
-    snprintf(l1, sizeof l1, "GPU %.1f MS  DRAWS %u", g_stats.gpu_ms, g_stats.draws);
-    snprintf(l2, sizeof l2, "HEAP %llu/%llu MB", (unsigned long long)g_stats.heap_free_mb,
-             (unsigned long long)g_stats.heap_total_mb);
-    snprintf(l3, sizeof l3, "PROC %llu MB  %ux%u %s", (unsigned long long)g_stats.proc_free_mb, g_stats.width,
-             g_stats.height, g_stats.preset ? g_stats.preset : "");
-    draw_text(px, W, H, 10, 10, 2, kPhosHi, l0);
-    draw_text(px, W, H, 10, 32, 2, kPhos, l1);
-    draw_text(px, W, H, 10, 54, 2, kPhosDim, l2);
-    draw_text(px, W, H, 10, 76, 2, kPhosDim, l3);
-    char l4[64];
-    snprintf(l4, sizeof l4, "CPU %u  GPU %u  EMC %u MHZ", g_stats.cpu_mhz, g_stats.gpu_mhz, g_stats.emc_mhz);
-    draw_text(px, W, H, 10, 98, 2, kPhosDim, l4);
-    char l5[80];
-    if (g_stats.compiling)
-        snprintf(l5, sizeof l5, "COMPILING SHADER %u...", g_stats.shaders_compiled + 1);
-    else if (g_stats.first_run)
-        snprintf(l5, sizeof l5, "FIRST RUN: %u BUILT, CACHED NEXT", g_stats.shaders_compiled);
-    else
-        snprintf(l5, sizeof l5, "PIPES %u (%u NEW) CACHE %u KB", g_stats.shaders_total, g_stats.shaders_compiled,
-                 g_stats.cache_kb);
-    draw_text(px, W, H, 10, 120, 2, g_stats.compiling ? kWarn : kPhosDim, l5);
-    draw_scanlines(px, W, H, 3);
-    ++g_version;
 }
 
 const uint8_t* megaton_frame(uint32_t* w, uint32_t* h, uint64_t* version, bool* fullscreen)
@@ -675,7 +1151,7 @@ const uint8_t* megaton_frame(uint32_t* w, uint32_t* h, uint64_t* version, bool* 
         if (g_dirty || g_status != g_status_shown)
         {
             g_status_shown = g_status;
-            draw();
+            draw_menu();
         }
         *w = kW;
         *h = kH;
@@ -685,20 +1161,18 @@ const uint8_t* megaton_frame(uint32_t* w, uint32_t* h, uint64_t* version, bool* 
     }
     if (!g_stats_on) return nullptr;
     // the panel is uploads: refresh it four times a second, not every frame
-    char now[96];
-    snprintf(now, sizeof now, "%.0f %.0f %.0f %u %llu %llu", g_stats.fps, g_stats.frame_ms, g_stats.gpu_ms, g_stats.draws,
-             (unsigned long long)g_stats.heap_free_mb, (unsigned long long)g_stats.proc_free_mb);
+    const std::string now = stats_signature();
     static std::chrono::steady_clock::time_point last{};
     const auto t = std::chrono::steady_clock::now();
     const double dt = std::chrono::duration<double>(t - last).count();
-    if (std::string(now) != g_stats_last || dt > 0.25)
+    if (now != g_stats_last || dt > 0.25)
     {
         g_stats_last = now;
         last = t;
         draw_stats();
     }
     *w = kStatsW;
-    *h = kStatsH;
+    *h = g_stats_cur_h;
     *version = g_version;
     *fullscreen = false;
     return (const uint8_t*)g_stats_px.data();
