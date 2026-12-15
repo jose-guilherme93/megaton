@@ -97,6 +97,7 @@ void draw_text(uint32_t* px, int sw, int sh, int x, int y, int scale, uint32_t c
 std::mutex g_mx;
 bool g_open = false;
 int g_sel = 0;
+bool g_update_close_armed = false;
 uint64_t g_version = 1;
 bool g_dirty = true;
 std::string g_status;
@@ -130,6 +131,7 @@ void refresh_update()
     g_host.update_get(&n);
     if (!same_update(n, g_update))
     {
+        if (n.state != MEGATON_UPDATE_DONE) g_update_close_armed = false;
         g_update = n;
         g_dirty = true;
     }
@@ -259,7 +261,6 @@ void cycle(int dir)
 void do_action()
 {
     static bool quit_armed = false;
-    static bool update_close_armed = false;
     switch (g_sel)
     {
         case kResume: g_open = false; g_dirty = true; break;
@@ -268,9 +269,9 @@ void do_action()
             // never something done behind their back, so it takes a second A and it never reboots the console.
             if (g_update.state == MEGATON_UPDATE_DONE)
             {
-                if (!update_close_armed)
+                if (!g_update_close_armed)
                 {
-                    update_close_armed = true;
+                    g_update_close_armed = true;
                     status("update installed - press A again to close Megaton (no reboot; open it again for the new "
                            "build), B to stay");
                 }
@@ -304,7 +305,7 @@ void do_action()
         default: break;
     }
     if (g_sel != kQuit) quit_armed = false;
-    if (g_sel != kUpdate) update_close_armed = false;
+    if (g_sel != kUpdate) g_update_close_armed = false;
 }
 
 void draw()
@@ -462,6 +463,7 @@ void megaton_input(const MegatonPad& pad)
     if (combo && !combo_prev)
     {
         g_open = !g_open;
+        g_update_close_armed = false;
         g_dirty = true;
         if (g_open)
         {
@@ -481,12 +483,27 @@ void megaton_input(const MegatonPad& pad)
         prev = pad;
         return;
     }
-    if (pad.up && !prev.up) { g_sel = (g_sel + kCount - 1) % kCount; g_dirty = true; }
-    if (pad.down && !prev.down) { g_sel = (g_sel + 1) % kCount; g_dirty = true; }
+    if (pad.up && !prev.up)
+    {
+        g_sel = (g_sel + kCount - 1) % kCount;
+        g_update_close_armed = false;
+        g_dirty = true;
+    }
+    if (pad.down && !prev.down)
+    {
+        g_sel = (g_sel + 1) % kCount;
+        g_update_close_armed = false;
+        g_dirty = true;
+    }
     if (pad.left && !prev.left) cycle(-1);
     if (pad.right && !prev.right) cycle(1);
     if (pad.a && !prev.a) do_action();
-    if ((pad.b && !prev.b) || (pad.plus && !prev.plus)) { g_open = false; g_dirty = true; }
+    if ((pad.b && !prev.b) || (pad.plus && !prev.plus))
+    {
+        g_open = false;
+        g_update_close_armed = false;
+        g_dirty = true;
+    }
     prev = pad;
 }
 
