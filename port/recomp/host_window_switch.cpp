@@ -17,6 +17,10 @@
 #include <unistd.h>
 
 #include <switch.h>
+#include <switch/arm/cache.h>
+#include <switch/nvidia/address_space.h>
+#include <switch/nvidia/gpu_channel.h>
+#include <switch/nvidia/map.h>
 
 #include <atomic>
 #include <map>
@@ -590,6 +594,106 @@ void reapply_clocks()
 }
 
 } // namespace
+
+// ---- Horizon GPU engine bootstrap for NVK in emulators -----------------------------------------------
+// NVK's Switch backend creates a GPU channel and immediately submits methods on subchannel 0, relying on the 3D
+// engine being bound first (the hardware driver does this implicitly through the channel's context). Eden does not
+// infer that binding from AllocObjCtx: DmaPusher dereferences a null engine pointer on method 0x4A2. Newer mesa-switch
+// emits a SET_OBJECT command before the first GPFIFO entry for this; wrap libnx's channel calls and do the same here
+// without patching the prebuilt libvulkan.a. The bind page is a 4 KB nvmap buffer mapped into the Vulkan GPU VA space.
+namespace {
+struct NvkBindState
+{
+    NvAddressSpace* as = nullptr;
+    void* cpu = nullptr;
+    NvMap map{};
+    iova_t iova = 0;
+    bool ready = false;
+    bool failed = false;
+};
+NvkBindState g_nvk_bind;
+NvGpuChannel* g_nvk_bound[32] = {};
+unsigned g_nvk_bound_count = 0;
+
+bool nvk_channel_bound(NvGpuChannel* c)
+{
+    for (unsigned i = 0; i < g_nvk_bound_count; ++i)
+        if (g_nvk_bound[i] == c) return true;
+    return false;
+}
+void nvk_mark_bound(NvGpuChannel* c)
+{
+    if (g_nvk_bound_count < sizeof g_nvk_bound / sizeof g_nvk_bound[0]) g_nvk_bound[g_nvk_bound_count++] = c;
+}
+bool nvk_ensure_bind_page(NvAddressSpace* as)
+{
+    if (g_nvk_bind.ready) return true;
+    if (g_nvk_bind.failed || !as) return false;
+    g_nvk_bind.failed = true;                       // retry only after success
+    g_nvk_bind.cpu = memalign(0x1000, 0x1000);
+    if (!g_nvk_bind.cpu)
+    {
+        fnv_host_log("[switch] horizon bind: out of memory for bind page\n");
+        return false;
+    }
+    Result rc = nvMapCreate(&g_nvk_bind.map, g_nvk_bind.cpu, 0x1000, 0x1000, NvKind_Pitch, false);
+    if (R_FAILED(rc))
+    {
+        char m[128];
+        snprintf(m, sizeof m, "[switch] horizon bind: nvMapCreate failed (0x%x)\n", rc);
+        fnv_host_log(m);
+        return false;
+    }
+    uint32_t* w = (uint32_t*)g_nvk_bind.cpu;
+    // Horizon's built-in cache/fence packets and NVK's client stream expect the engines already bound on fixed
+    // subchannels: SET_OBJECT (method 0, 1 argument, Increasing mode) followed by the engine class number.
+    static const uint32_t kBind[][2] = {
+        {0x20010000u, 0x0000B197u},               // subchannel 0: MAXWELL_B (3D)
+        {0x20012000u, 0x0000B1C0u},               // subchannel 1: MAXWELL_COMPUTE_B
+        {0x20014000u, 0x0000A140u},               // subchannel 2: KEPLER_INLINE_TO_MEMORY_B (M2MF)
+        {0x20016000u, 0x0000902Du},               // subchannel 3: FERMI_TWOD_A (2D)
+        {0x20018000u, 0x0000B0B5u},               // subchannel 4: MAXWELL_DMA_COPY_A (copy)
+    };
+    for (unsigned i = 0; i < sizeof kBind / sizeof kBind[0]; ++i)
+    {
+        w[2 * i] = kBind[i][0];
+        w[2 * i + 1] = kBind[i][1];
+    }
+    armDCacheFlush(g_nvk_bind.cpu, sizeof kBind);
+    rc = nvAddressSpaceMap(as, nvMapGetHandle(&g_nvk_bind.map), false, NvKind_Pitch, &g_nvk_bind.iova);
+    if (R_FAILED(rc))
+    {
+        char m[128];
+        snprintf(m, sizeof m, "[switch] horizon bind: nvAddressSpaceMap failed (0x%x)\n", rc);
+        fnv_host_log(m);
+        return false;
+    }
+    g_nvk_bind.as = as;
+    g_nvk_bind.ready = true;
+    fnv_host_log("[switch] horizon bind: 3D/compute/M2MF/2D/copy engines bound for NVK before first submit\n");
+    return true;
+}
+} // namespace
+
+extern "C" {
+Result __real_nvGpuChannelCreate(NvGpuChannel* c, NvAddressSpace* as, NvChannelPriority prio);
+Result __wrap_nvGpuChannelCreate(NvGpuChannel* c, NvAddressSpace* as, NvChannelPriority prio)
+{
+    nvk_ensure_bind_page(as);
+    return __real_nvGpuChannelCreate(c, as, prio);
+}
+Result __real_nvGpuChannelAppendEntry(NvGpuChannel* c, iova_t start, size_t num_cmds, u32 flags, u32 flush_threshold);
+Result __wrap_nvGpuChannelAppendEntry(NvGpuChannel* c, iova_t start, size_t num_cmds, u32 flags, u32 flush_threshold)
+{
+    if (g_nvk_bind.ready && num_cmds && !nvk_channel_bound(c))
+    {
+        Result rc = __real_nvGpuChannelAppendEntry(c, g_nvk_bind.iova, 10, GPFIFO_ENTRY_NOT_MAIN, 0);
+        if (R_FAILED(rc)) return rc;
+        nvk_mark_bound(c);
+    }
+    return __real_nvGpuChannelAppendEntry(c, start, num_cmds, flags, flush_threshold);
+}
+}
 
 #ifdef MEGATON_DEV_LAUNCHER_ONLY
 static std::atomic<bool> g_dev_launcher_only{false};

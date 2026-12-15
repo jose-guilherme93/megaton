@@ -79,7 +79,8 @@ CFLAGS	+=	-fprofile-use=/src/local/pgo -fprofile-correction -Wno-missing-profile
 endif
 CXXFLAGS	:= $(CFLAGS) -std=gnu++17
 ASFLAGS	:=	$(ARCH)
-LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) $(OPT) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map)
+LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) $(OPT) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map) \
+			-Wl,--wrap=nvGpuChannelCreate -Wl,--wrap=nvGpuChannelAppendEntry
 ifeq ($(PGO),gen)
 LDFLAGS	+=	-fprofile-generate=/src/local/pgo           # links the counter runtime (libgcov)
 endif

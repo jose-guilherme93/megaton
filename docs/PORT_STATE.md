@@ -244,7 +244,8 @@ With the game files staged in `sdmc:/switch/megaton/`, Eden v0.2.1 still cannot 
 release NSP boots `megaton.log` through `[switch] window: initializing Vulkan`, `[vk] init: creating instance`,
 surface creation, one physical device (NVIDIA Tegra X1 / NVK GM20B), features/formats/device-extension queries, then
 Eden's host `GPU` thread takes a SIGSEGV inside `eden-cli` during `rvk_init` (the next call in the code is
-`vkCreateDevice`). The release build has no workaround for that emulator crash.
+`vkCreateDevice`). Before the eager-engine bindings described below, the release build had no workaround for that
+emulator crash.
 
 For game-log work there is a compile-time-gated (`DEV_LAUNCHER_ONLY=1`) marker `sdmc:/switch/megaton/emu_headless`: it
 skips `host_window_open()`/NVK, applies `megaton.ini` and initializes the menu/update host, keeps the D3D9 command ring
@@ -258,6 +259,29 @@ presented in the main-menu loop with no `aborted`, allocation failure or hang (e
 marker path out and ignore it; that was checked by booting the release NSP with the marker present (it still took the
 NVK path and hit the Eden crash). This is CPU-emulated game logic only: no renderer pixels, no GPU path and no
 hardware validation.
+
+### NVK eager engine bindings: Eden reaches the first rendered frame (not yet playable)
+
+The crash above is an unbound-subchannel bug: Eden's `DmaPusher::CallMethod` dereferences `subchannels[0] == nullptr`
+on method `0x4A2` because NVK relies on the 3D engine being bound before its first pushbuffer. Newer mesa-switch
+patches (`0005`/`0006` from `fear-nx`) prepend `SET_OBJECT` commands; the port now does the same without rebuilding
+`libvulkan.a`, by wrapping `nvGpuChannelCreate`/`nvGpuChannelAppendEntry` (`--wrap` in the Makefile, host_window_switch.cpp),
+allocating one 4 KB nvmap bind page mapped into NVK's `NvAddressSpace`, and appending one 10-word GPFIFO entry on each
+channel's first submit. It binds subchannels 0..4: 3D `0xB197`, compute `0xB1C0`, M2MF `0xA140`, 2D `0x902D`, copy
+`0xB0B5`.
+
+With the release NSP and GOTY files staged in Eden v0.2.1, this gets well past the previous crash: NVK creates the
+device and 1280x720 swapchain, the renderer/audio (48 kHz stereo) and game threads start, D3D9 creates its 1280x720
+device, FXAA passes are created, `[music] MainTitle.mp3` starts, and `[vk] first frame presented at 11.3 s` reports
+8 draws, 9 passes, 134 copies, 3 pipelines, 960 shaders, 2 variants and 128 MB device memory. Audio output began playing.
+
+The game then stalls after frame 1 (FPS 0) while Eden's Maxwell GPU emulation floods critical errors: 16,114×
+`Invalid insn 0x0000000000000000` (`shader_recompiler/frontend/maxwell/decode.cpp:49`), 100× `Macro JIT: invalid
+parameter access` (`macro.cpp:1250`), `Instruction IMUL (cbuf) is not implemented` in a compute pipeline, plus
+`maxwell_3d.cpp` `buffer_address != 0` / `const_buffer.offset <= size` asserts and a few fixed-pipeline/shader-env
+asserts. Evidence: `local/dev/eden_nvk_first_frame_errors.log` (3.5 MB, ignored) and
+`local/dev/megaton_nvk_first_frame.log`; logs left uncommitted. Next work is on Eden's Maxwell decode/macro/compute
+support (or avoiding the NVK paths that trigger them); hardware testing is still outstanding.
 
 Install over DBI's MTP:
 
