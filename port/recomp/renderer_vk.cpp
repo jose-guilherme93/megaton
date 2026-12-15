@@ -2888,7 +2888,9 @@ bool rvk_init(const RvkWindow& win)
     ici.ppEnabledExtensionNames = exts.data();
     const char* layer = "VK_LAYER_KHRONOS_validation";
     if (validate) { ici.enabledLayerCount = 1; ici.ppEnabledLayerNames = &layer; }
+    rlog("[vk] init: creating instance\n");
     if (vkCreateInstance(&ici, nullptr, &g_inst) != VK_SUCCESS) { rlog("[vk] no Vulkan 1.3 instance\n"); return false; }
+    rlog("[vk] init: instance created\n");
     if (validate)
     {
         auto create = (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(g_inst, "vkCreateDebugUtilsMessengerEXT");
@@ -2901,10 +2903,12 @@ bool rvk_init(const RvkWindow& win)
     }
     g_surface = win.create_surface(g_inst, win.user);
     if (!g_surface) { rlog("[vk] no surface\n"); return false; }
+    rlog("[vk] init: surface created\n");
     uint32_t n = 0;
     vkEnumeratePhysicalDevices(g_inst, &n, nullptr);
     std::vector<VkPhysicalDevice> devs(n);
     vkEnumeratePhysicalDevices(g_inst, &n, devs.data());
+    rlog("[vk] init: %u physical device(s)\n", n);
     int best = -1;
     for (uint32_t i = 0; i < n; ++i)
     {
@@ -2916,15 +2920,21 @@ bool rvk_init(const RvkWindow& win)
     if (best < 0) { rlog("[vk] no Vulkan 1.3 device\n"); return false; }
     g_phys = devs[best];
     vkGetPhysicalDeviceProperties(g_phys, &g_props);
+    rlog("[vk] init: props %s api %u.%u type %u\n", g_props.deviceName, VK_API_VERSION_MAJOR(g_props.apiVersion),
+         VK_API_VERSION_MINOR(g_props.apiVersion), (unsigned)g_props.deviceType);
     vkGetPhysicalDeviceMemoryProperties(g_phys, &g_memprops);
+    rlog("[vk] init: memory props\n");
     vkGetPhysicalDeviceQueueFamilyProperties(g_phys, &n, nullptr);
+    rlog("[vk] init: queue count %u\n", n);
     std::vector<VkQueueFamilyProperties> qf(n);
     vkGetPhysicalDeviceQueueFamilyProperties(g_phys, &n, qf.data());
+    rlog("[vk] init: queue detail\n");
     g_qfam = UINT32_MAX;
     for (uint32_t i = 0; i < n && g_qfam == UINT32_MAX; ++i)
     {
         VkBool32 pres = VK_FALSE;
         vkGetPhysicalDeviceSurfaceSupportKHR(g_phys, i, g_surface, &pres);
+        rlog("[vk] init: surface support q%u %d\n", i, (int)pres);
         if ((qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && pres) g_qfam = i;
     }
     if (g_qfam == UINT32_MAX) { rlog("[vk] no graphics queue that can present\n"); return false; }
@@ -2932,6 +2942,7 @@ bool rvk_init(const RvkWindow& win)
     VkPhysicalDeviceVulkan13Features have13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     have.pNext = &have13;
     vkGetPhysicalDeviceFeatures2(g_phys, &have);
+    rlog("[vk] init: features dynamicRendering %d\n", (int)have13.dynamicRendering);
     if (!have13.dynamicRendering) { rlog("[vk] the device lacks dynamic rendering\n"); return false; }
     g_a4r4g4b4 = false;
     VkFormatProperties fp;
@@ -2941,6 +2952,7 @@ bool rvk_init(const RvkWindow& win)
     if ((fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) &&
         (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))
         g_depth_format = VK_FORMAT_D24_UNORM_S8_UINT;
+    rlog("[vk] init: formats checked\n");
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     qi.queueFamilyIndex = g_qfam;
@@ -2967,6 +2979,7 @@ bool rvk_init(const RvkWindow& win)
         for (auto& p : props)
             if (!strcmp(p.extensionName, VK_EXT_DEVICE_FAULT_EXTENSION_NAME)) have_device_fault = true;
     }
+    rlog("[vk] init: device extensions enumerated\n");
     VkPhysicalDeviceFaultFeaturesEXT fault_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
     if (have_device_fault)
     {
@@ -2981,7 +2994,9 @@ bool rvk_init(const RvkWindow& win)
     dci.pQueueCreateInfos = &qi;
     dci.enabledExtensionCount = (uint32_t)dexts.size();
     dci.ppEnabledExtensionNames = dexts.data();
+    rlog("[vk] init: creating device\n");
     if (vkCreateDevice(g_phys, &dci, nullptr, &g_dev) != VK_SUCCESS) { rlog("[vk] cannot create the device\n"); return false; }
+    rlog("[vk] init: device created\n");
     vkGetDeviceQueue(g_dev, g_qfam, 0, &g_queue);
     {
         // The pipeline cache, and our own copy of it on the card. A VkPipelineCache blob is the thing a native Vulkan

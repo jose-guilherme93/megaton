@@ -235,9 +235,29 @@ NVDRV/nvmap**, so the software framebuffer avoids Vulkan in dev mode. On 2026-12
 tabs, Pip-Boy bezel/CRT filter, Stats overlay dropdown with per-field child toggles) was smoke-tested there: `L`/`R`
 tab switching, dropdown expansion, child toggles persisted to `megaton.ini`, the shortened stats overlay after closing,
 Save telemetry, the update banner, and double-A Quit/exit telemetry all worked; the release build's `fo3.nro` was
-checked to contain none of the dev-launcher strings. This path is a UI smoke test only: the release Vulkan renderer,
-clocks, audio and game boot still require the hardware test matrix. Not tested on real Switch 1 hardware as of
-2026-12-15.
+checked to contain none of the dev-launcher strings. This path is a UI smoke test only: clocks, audio and game boot
+still require the hardware test matrix. Not tested on real Switch 1 hardware as of 2026-12-15.
+
+### Emulator headless boot with game data (dev only, no Vulkan)
+
+With the game files staged in `sdmc:/switch/megaton/`, Eden v0.2.1 still cannot run the release Vulkan path: the
+release NSP boots `megaton.log` through `[switch] window: initializing Vulkan`, `[vk] init: creating instance`,
+surface creation, one physical device (NVIDIA Tegra X1 / NVK GM20B), features/formats/device-extension queries, then
+Eden's host `GPU` thread takes a SIGSEGV inside `eden-cli` during `rvk_init` (the next call in the code is
+`vkCreateDevice`). The release build has no workaround for that emulator crash.
+
+For game-log work there is a compile-time-gated (`DEV_LAUNCHER_ONLY=1`) marker `sdmc:/switch/megaton/emu_headless`: it
+skips `host_window_open()`/NVK, applies `megaton.ini` and initializes the menu/update host, keeps the D3D9 command ring
+disabled (draw commands are dropped, no visible image, audio device thread not opened) and starts the game thread.
+On 2026-12-15 Eden v0.2.1 with the GOTY files staged (patched `Fallout3.exe` SHA-256 `03cf5ada...`) ran this headless dev
+NSP to **`[posix] 35.4 s: main menu`** with the default settings (`graphics=medium`, `fps_limit=30`, `aa=fxaa`,
+`intro=1`). The log showed entry mapping, `plugins.txt written (87 bytes, 6 plugins)`, all BSAs opening,
+`CreateDevice: 1280x720`, `MainTitle.mp3` header decoded, `[d3d9] frame 1 presented`, and more than 13,000 frames
+presented in the main-menu loop with no `aborted`, allocation failure or hang (evidence kept at
+`/tmp/opencode/megaton_emu_headless_main_menu.log`, not committed). Release builds (`DEV_LAUNCHER_ONLY=0`) compile the
+marker path out and ignore it; that was checked by booting the release NSP with the marker present (it still took the
+NVK path and hit the Eden crash). This is CPU-emulated game logic only: no renderer pixels, no GPU path and no
+hardware validation.
 
 Install over DBI's MTP:
 

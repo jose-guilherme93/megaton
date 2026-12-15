@@ -69,6 +69,9 @@ void host_flush_log();
 [[noreturn]] void host_exit(int code);   // orderly exit: pending save put in place, log written
 #ifdef __SWITCH__
 void host_window_dev_launcher_mode();    // host_window_switch.cpp: developer-only launcher with no game thread
+#ifdef MEGATON_DEV_LAUNCHER_ONLY
+void host_window_emu_headless_init();   // host_window_switch.cpp: dev emulator run without Vulkan: settings + menu host
+#endif
 #endif
 
 #if !defined(FNV_GUEST_BASE) || (!defined(FNV_GUEST_BASE_RUNTIME) && FNV_GUEST_BASE == 0)
@@ -1736,6 +1739,19 @@ int main(int argc, char** argv)
     if (getenv("FNV_PROFILE")) start_profiler(atoi(getenv("FNV_PROFILE")) != 0);
 #endif
     bool windowed = !getenv("FNV_HEADLESS") && !getenv("FNV_RING_DUMP");
+#ifdef MEGATON_DEV_LAUNCHER_ONLY
+    // developer-only emulator smoke test with the game present: skip the guest NVK path (Eden crashes in it) so the
+    // game thread still boots and writes its log. Gated at build time like the launcher-only mode.
+    {
+        struct stat st {};
+        if (stat("sdmc:/switch/megaton/emu_headless", &st) == 0 && !S_ISDIR(st.st_mode))
+        {
+            logf("[switch] DEV emu_headless: skipping Vulkan\n");
+            host_window_emu_headless_init();
+            windowed = false;
+        }
+    }
+#endif
     if (windowed && !host_window_open()) { logf("[posix] no window: running headless\n"); windowed = false; }
     logf("[posix] window ready; starting the game thread\n");
     // the game's main thread gets a big native stack (deep call chains during loading)

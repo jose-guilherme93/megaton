@@ -611,6 +611,14 @@ static void init_menu_host()
     megaton_bind(menu_host);
     megaton_update_init(g_game_dir.c_str());
 }
+#ifdef MEGATON_DEV_LAUNCHER_ONLY
+// developer-only emulator boot with the game present but no Vulkan: apply megaton.ini and prepare the menu/update host
+void host_window_emu_headless_init()
+{
+    init_menu_host();
+    fnv_host_log("[switch] DEV emu_headless: settings applied, no Vulkan renderer\n");
+}
+#endif
 // Starts the renderer (and audio) before the game starts. false: no usable Vulkan (the host then runs headless).
 bool host_window_open()
 {
@@ -619,6 +627,7 @@ bool host_window_open()
     if (!g_dev_launcher_only)
 #endif
         raise_clocks();     // handheld maxima by default (see the clock section above)
+    fnv_host_log("[switch] window: clocks done\n");
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&g_pad);
     // closing from HOME (or the system shutting down) asks first instead of ending the process at once: the loop
@@ -627,6 +636,7 @@ bool host_window_open()
     NWindow* win = nwindowGetDefault();
     const uint32_t w = 1280, h = 720;               // the handheld screen's native size (docked: scaled to 1080p)
     nwindowSetDimensions(win, w, h);
+    fnv_host_log("[switch] window: surface ready\n");
 #ifdef MEGATON_DEV_LAUNCHER_ONLY
     // Dev-only launcher smoke test on emulators (Eden cannot run NVK's nvdrv path): the same menu pixels go straight
     // to a CPU framebuffer, no Vulkan instance or shaders. Never compiled into a release build.
@@ -671,9 +681,14 @@ bool host_window_open()
         setenv("MESA_SHADER_CACHE_DISABLE", "false", 1);
         setenv("MESA_DISK_CACHE_SINGLE_FILE", "1", 1);
     }
+    fnv_host_log("[switch] window: initializing Vulkan\n");
     static const char* const exts[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_NN_VI_SURFACE_EXTENSION_NAME};
     RvkWindow rw{exts, 2, make_surface, nullptr, w, h};
-    if (!rvk_init(rw)) return false;
+    if (!rvk_init(rw))
+    {
+        fnv_host_log("[switch] window: Vulkan init failed\n");
+        return false;
+    }
     init_menu_host();
     pal_d3d_enable_ring(64u << 20);
     fnv_host_log("[switch] draw ring ready\n");
