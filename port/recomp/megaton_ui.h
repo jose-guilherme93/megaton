@@ -21,7 +21,7 @@ struct MegatonUpdateInfo
 {
     int state = MEGATON_UPDATE_IDLE;
     int progress = 0;                          // 0..100 while downloading / installing
-    char latest[48] = {};                      // release tag, e.g. v0.2-alpha
+    char latest[48] = {};                      // release tag, e.g. v0.2.1-alpha
     char message[160] = {};                    // detail for the status/log
 };
 

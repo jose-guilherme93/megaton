@@ -36,9 +36,10 @@ anywhere is the useful next contribution.
 
 - Repository: `jose-guilherme93/megaton` (independent, not a fork; history starts from `Bugel/fo3Ounce` upstream).
 - `origin` = the GitHub repo above, `upstream` = `https://github.com/Bugel/fo3Ounce` (Switch 2 base port).
-- Release `v0.2-alpha` carries `fo3.nsp` (title ID `0100000000ff3000`); `v0.1-alpha` was the first public alpha.
+- Release `v0.2.1-alpha` carries `fo3.nsp` (title ID `0100000000ff3000`); `v0.2-alpha` added the updater (with the
+  reboot bug fixed in 0.2.1), `v0.1-alpha` was the first public alpha.
 - Self-update: on boot the launcher checks `releases/latest` and compares its `tag_name` with the build's
-  `VERSION_TAG` (`port/switch/fo3/Makefile`, default `v0.2-alpha`; **bump it in each release**). `fo3.nsp` is
+  `VERSION_TAG` (`port/switch/fo3/Makefile`, default `v0.2.1-alpha`; **bump it in each release**). `fo3.nsp` is
   downloaded to `sdmc:/switch/megaton/update/` and installed over the running title through NCM/NS (same SD
   storage, CNMT decrypted with the console keys via `spl`, no ticket needed for the homebrew NSP). Applying it
   never reboots the console: the menu asks for a second **A**, then closes Megaton so the new build is used on the next
