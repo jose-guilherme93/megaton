@@ -1403,6 +1403,13 @@ void pal_d3d_enable_ring(uint32_t bytes)
     g_ring.write = g_ring.read = 0;
     g_ring.enabled = 1;
 }
+void pal_d3d_present_menu()
+{
+    static uint32_t frame = 0;
+    if (!g_ring.enabled) return;
+    emit(OP_PRESENT, {++frame});
+    __atomic_add_fetch(&g_ring.frames_sent, 1, __ATOMIC_RELEASE);
+}
 uint32_t pal_d3d_create_texture(uint32_t device, uint32_t kind, uint32_t w, uint32_t h, uint32_t depth, uint32_t levels,
                                 uint32_t usage, uint32_t fmt, uint32_t pool)
 {

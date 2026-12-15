@@ -131,7 +131,9 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
 - **In-game menu:** `L + R + D-pad up`. Items: Resume, **Update NSP** (GitHub release check, update banner,
   download + NCM/NS install + reboot), FPS counter, Stats overlay, Frame limit (off/30/60, default 30), Antialiasing
   (off/FXAA/FXAA+sharp), Skip intro, Graphics preset, Screenshot, Save telemetry, Quit (double press). While open the
-  game receives neutral pad input.
+  game receives neutral pad input. The 2026-12-15 restyle uses a dark-green CRT/Pip-Boy palette (phosphor type, boxed
+  title/banner/rows, scanlines, matching stats panel): previewed offline and smoke-tested in Eden's software-framebuffer
+  dev mode, **not yet tested on real Switch 1 hardware**.
 - **Antialiasing:** the game asks D3D9 for no multisampling, so its edges are hard. The renderer runs **FXAA** as one
   fullscreen pass on the finished picture (`port/recomp/shaders/fxaa.frag`, compiled to SPIR-V by
   `port/recomp/shaders/gen_spv.py` into `fxaa_spv.h`), drawn straight into the swapchain before the menu and stats are
@@ -192,6 +194,28 @@ sh tools/switch/make_nsp.sh                                 # -> dist/fo3.nsp (n
 
 Make variables: `WINDOW_MB`, `HOST_MB`, `TSO` (0 default, 1 = x86 store-order emulation with release stores),
 `PGO=gen|use` (see below), `OPT` (-O3).
+
+### Launcher-only dev smoke test (not hardware validation)
+
+`DEV_LAUNCHER_ONLY=1` adds a compile-time developer path that boots straight into the launcher with **no game files**.
+Both the build flag and the runtime marker `sdmc:/switch/megaton/dev_launcher_only` are required, and the marker is
+ignored when `Fallout3.exe` exists. Release builds (`DEV_LAUNCHER_ONLY=0`, the default) compile the whole path out and
+ignore the marker:
+
+```sh
+sh tools/switch/build.sh port/switch/fo3 make -j6 DEV_LAUNCHER_ONLY=1
+sh tools/switch/build.sh port/switch/fo3 make fo3.nso DEV_LAUNCHER_ONLY=1
+sh tools/switch/make_nsp.sh                 # keep the dev NSP in local/dev/, never as a release
+touch sdmc:/switch/megaton/dev_launcher_only
+```
+
+In this mode the launcher is drawn into a libnx CPU framebuffer (1280x720) instead of Vulkan, the game thread never
+starts, boost clocks are skipped, and Resume/B/close actions explain that the menu stays open. That lets emulators
+smoke-test the launcher UI, pad navigation, settings writes, update check, Save telemetry and Quit without game data.
+Eden v0.2.1 (`eden-cli -g <nsp>` on a real X display, with synthesized firmware and the emulator's own `prod.keys`)
+booted the dev NSP with no `Fallout3.exe`/`Data/`; its host process **SIGSEGV'd when the guest NVK path called
+NVDRV/nvmap**, so the software framebuffer avoids Vulkan in dev mode. This path is a UI smoke test only: the release Vulkan renderer, clocks, audio and game boot still
+require the hardware test matrix. Not tested on real Switch 1 hardware as of 2026-12-15.
 
 Install over DBI's MTP:
 
@@ -273,6 +297,7 @@ Remaining levers, in order of expected value:
 | Freeze/crash on death | guest heap exhausted by 6.5M tiny blocks with 32-byte headers, fragmented to "largest run 0 MB" | size-class slab allocator |
 | Crash walking a known area | slab blocks identified by 16-bit magic + tag; a foreign block matched | four-way consistency check |
 | RenderingInfo.txt `w+b` fails with EIO | unknown; the file is diagnostic only | open issue |
+| Menu Save telemetry / Screenshot / Quit froze the launcher | host callbacks called `megaton_status()`/host code while `megaton_input()` held a non-recursive `g_mx` mutex | changed `g_mx` to `std::recursive_mutex` (found in Eden dev-launcher smoke test, not yet hardware-tested) |
 
 ## 12. Freezes: what the stall watch measured
 

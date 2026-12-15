@@ -52,6 +52,10 @@ OPT		?=	-O3
 WINDOW_MB	?=	2176
 HOST_MB	?=	992
 EXTRA	?=
+# Developer-only launcher test mode: `make DEV_LAUNCHER_ONLY=1` compiles in a bypass that boots the launcher with no
+# game files when the marker file sdmc:/switch/megaton/dev_launcher_only exists. This is for emulator/UI smoke tests,
+# never for a release build (leave at 0; release builds must stay 0).
+DEV_LAUNCHER_ONLY	?=	0
 export TSO	?=	0
 ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 CFLAGS	:=	$(OPT) -ffunction-sections -fdata-sections $(ARCH) -w \
@@ -60,6 +64,9 @@ CFLAGS	:=	$(OPT) -ffunction-sections -fdata-sections $(ARCH) -w \
 			-DFNV_GUEST_WINDOW_MB=$(WINDOW_MB) -DFNV_HOST_HEAP_MB=$(HOST_MB) -DFNV_GAME_STACK_MB=128 -DFNV_HOST_STACK_MB=4 \
 			-DMEGATON_VERSION_TAG=\"$(VERSION_TAG)\" $(EXTRA)
 CFLAGS	+=	$(INCLUDE) -D__SWITCH__ -I$(PORTSRC) -I$(VKD3D)/include -I$(PORTLIBS)/include -DCURL_STATICLIB
+ifeq ($(strip $(DEV_LAUNCHER_ONLY)),1)
+CFLAGS	+=	-DMEGATON_DEV_LAUNCHER_ONLY=1
+endif
 # Profile-guided optimization. PGO=gen builds with counters (slow, for one training session; the profiles are written to
 # /src/local/pgo, which on the console is sdmc:/src/local/pgo). Pull that folder to local/pgo (so the container sees it as
 # /src/local/pgo) and build PGO=use: the same sources compiled with the real branch and call counts.

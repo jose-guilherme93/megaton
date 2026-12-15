@@ -62,6 +62,8 @@ void megaton_bind(const MegatonHost& host);
 // the pad once per poll (the host fills it from HidNpadButton_*)
 void megaton_input(const MegatonPad& pad);
 bool megaton_open();
+// development-only launcher testing: open the menu with no game running and keep it open (gated at build time)
+void megaton_launcher_only(bool on);
 // a one-line message under the menu (an action's result, a warning)
 void megaton_status(const char* text);
 void megaton_tick(const MegatonStats& stats);

@@ -67,6 +67,9 @@ bool host_window_open();
 [[noreturn]] void host_window_loop();
 void host_flush_log();
 [[noreturn]] void host_exit(int code);   // orderly exit: pending save put in place, log written
+#ifdef __SWITCH__
+void host_window_dev_launcher_mode();    // host_window_switch.cpp: developer-only launcher with no game thread
+#endif
 
 #if !defined(FNV_GUEST_BASE) || (!defined(FNV_GUEST_BASE_RUNTIME) && FNV_GUEST_BASE == 0)
 #error "host_posix needs a guest window: build with -DFNV_GUEST_BASE=<address> or -DFNV_GUEST_BASE_RUNTIME"
@@ -1614,6 +1617,19 @@ int main(int argc, char** argv)
     };
     if (!has_game(here)) here = "sdmc:/switch/megaton";
     if (!has_game(here) && has_game("sdmc:/switch/fo3")) here = "sdmc:/switch/fo3";
+    // Developer-only launcher smoke test on an emulator / console with no game files: requires BOTH a build with
+    // DEV_LAUNCHER_ONLY=1 and the marker file sdmc:/switch/megaton/dev_launcher_only. A normal release build ignores
+    // the marker, and any install with Fallout3.exe present always boots the game.
+    bool dev_launcher_only = false;
+#ifdef MEGATON_DEV_LAUNCHER_ONLY
+    {
+        struct stat st {};
+        const auto has_marker = [&](const std::string& d) {
+            return stat((d + "/dev_launcher_only").c_str(), &st) == 0 && !S_ISDIR(st.st_mode);
+        };
+        dev_launcher_only = !has_game(here) && (has_marker(here) || has_marker("sdmc:/switch/megaton"));
+    }
+#endif
     static std::string s_exe = here + "/Fallout3.exe", s_docs = here + "/docs";
     exe = s_exe.c_str();
     docs = s_docs.c_str();
@@ -1669,6 +1685,19 @@ int main(int argc, char** argv)
     if (realpath(g_docs.c_str(), real)) g_docs = real;
 #endif
     pal_fs_safe_dir(g_docs.c_str());        // saves and INI files: written beside, put in place on close
+#ifdef __SWITCH__
+    if (dev_launcher_only)
+    {
+        logf("[switch] DEV launcher-only mode: no Fallout3.exe and marker dev_launcher_only present\n");
+        host_window_dev_launcher_mode();
+        if (!host_window_open())
+        {
+            logf("[switch] DEV launcher-only mode: Vulkan window unavailable\n");
+            return 1;
+        }
+        host_window_loop();
+    }
+#endif
     logf("[posix] %u recompiled functions; guest window at %p\n", fnv_function_count(), (void*)FNV_G(0));
     if (!map_exe(g_exe_path.c_str())) return 1;
     std::string dir = g_exe_path.substr(0, g_exe_path.find_last_of('/'));

@@ -100,7 +100,27 @@ of Fallout 3 GOTY (PC 1.7.0.3, patched with the Fallout Anniversary Patcher) on 
 | "wrong executable" during setup | Use the exact 1.7.0.3 `Fallout3.exe` patched with the Fallout Anniversary Patcher. |
 | Update shows `no internet connection` | Connect the Switch to Wi-Fi, open the launcher and press **A** on **Update NSP** again. The boot check also waits a few seconds for Wi-Fi. |
 | Still slow after the first walk | Let the shader cache compile once; keep **Graphics preset = medium** and **Frame limit = 30**; a slow SD card can cause streaming hitches. |
-| Bug report | In the launcher use **Save telemetry**, then send the newest `sdmc:/switch/megaton/telemetry/<date-time>/` folder (or `megaton.log`) with a description. |
+| Bug report | In the launcher use **Save telemetry**, or use the DBI MTP + AI workflow in [Report a bug quickly](#report-a-bug-quickly-dbi-mtp--ai). |
+
+## Report a bug quickly (DBI MTP + AI)
+
+You do not need to dig through logs by hand:
+
+1. On the Switch, open **DBI**, enter **MTP responder** mode, connect the USB cable to the PC, and leave the console
+   awake (home menu or launcher).
+2. Ask your AI assistant, with access to this repository and the mounted MTP drive:
+
+   > Connect to my Switch in DBI MTP mode, collect the newest `sdmc:/switch/megaton/megaton.log` (and the latest
+   > `sdmc:/switch/megaton/telemetry/<date-time>/` bundle, if present), then open an issue at
+   > `jose-guilherme93/megaton` using `.github/ISSUE_TEMPLATE/bug_report.md`.
+   >
+   > Read and synthesize the logs before posting: trim out noise and keep only relevant crash, error and warning lines
+   > (the exception dump, `[vk]` errors, `[memmgr]`/`std::bad_alloc` failures, `[stall]`/hang lines and the final lines
+   > around the failure). Ignore normal boot noise, routine `[perf]`/`[fs]` chatter and long repeated lines. Quote the
+   > relevant lines verbatim, never invent versions, measurements or tests, and report what information is missing
+   > instead of guessing.
+3. Attach any telemetry report you want to share. Never upload game files, keys or saves (`Fallout3.exe`, `Data/`,
+   `prod.keys`).
 
 ## Current state
 
@@ -256,4 +276,24 @@ mapa inteiro/DLCs ainda não foram testados de ponta a ponta.
 | Script recusa o executável | Use o `Fallout3.exe` 1.7.0.3 exato, patcheado com o Fallout Anniversary Patcher. |
 | Update diz `no internet connection` | Conecte o Switch no Wi-Fi, abra o launcher e aperte **A** em **Update NSP** de novo. |
 | Ainda com engasgos | Deixe o cache de shaders compilar na primeira vez; mantenha **Frame limit = 30** e **Graphics preset = medium**; cartões SD lentos podem causar engasgos ao carregar células. |
-| Reportar bug | Use **Save telemetry** no launcher e envie a pasta mais recente `sdmc:/switch/megaton/telemetry/<data-hora>/` (ou o `megaton.log`) com uma descrição. |
+| Reportar bug | Use **Save telemetry** no launcher, ou siga o fluxo DBI MTP + IA em “Reportar um bug rapidamente” abaixo. |
+
+### Reportar um bug rapidamente (DBI MTP + IA)
+
+Você não precisa garimpar logs na mão:
+
+1. No Switch, abra o **DBI**, entre no modo **MTP responder**, conecte o cabo USB ao PC e deixe o console desperto
+   (menu inicial ou launcher).
+2. Peça para sua IA, com acesso a este repositório e à unidade MTP montada:
+
+   > Conecte no meu Switch pelo modo MTP do DBI, colete o `megaton.log` mais recente em `sdmc:/switch/megaton/` (e o
+   > último pacote em `sdmc:/switch/megaton/telemetry/<data-hora>/`, se existir) e abra uma issue em
+   > `jose-guilherme93/megaton` usando `.github/ISSUE_TEMPLATE/bug_report.md`.
+   >
+   > Leia e sintetize os logs antes de publicar: remova o ruído e mantenha só as linhas relevantes de crash, erro e
+   > aviso (dump da exceção, erros `[vk]`, falhas de `[memmgr]`/`std::bad_alloc`, linhas de `[stall]`/travamento e as
+   > últimas linhas em volta da falha). Ignore o ruído normal de boot, linhas rotineiras de `[perf]`/`[fs]` e
+   > repetições longas. Cite as linhas relevantes literalmente, nunca invente versões, medições ou testes, e informe o
+   > que estiver faltando em vez de adivinhar.
+3. Anexe o relatório de telemetria que quiser compartilhar. Nunca envie arquivos do jogo, chaves ou saves
+   (`Fallout3.exe`, `Data/`, `prod.keys`).

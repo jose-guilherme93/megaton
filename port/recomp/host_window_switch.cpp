@@ -36,6 +36,7 @@ void host_flush_log();                              // host_posix.cpp
 void profiler_start(bool on);                       // host_posix.cpp
 void host_thread_place(int role);                   // host_posix.cpp
 bool host_window_request_exit(int code);            // this file, below
+void host_window_dev_launcher_mode();               // this file, below
 
 namespace {
 PadState g_pad;
@@ -579,10 +580,34 @@ void reapply_clocks()
 
 } // namespace
 
+#ifdef MEGATON_DEV_LAUNCHER_ONLY
+static std::atomic<bool> g_dev_launcher_only{false};
+static Framebuffer g_dev_fb;
+static bool g_dev_fb_on = false;
+#endif
+// menu callbacks/settings shared by the Vulkan path and the dev software-framebuffer path
+static void init_menu_host()
+{
+    load_settings();
+    std::string ver = megaton_update_version();
+    if (!ver.empty() && (ver[0] == 'v' || ver[0] == 'V')) ver.erase(0, 1);
+    ver += "  SWITCH 1";
+    static std::string g_menu_version;
+    g_menu_version = ver;
+    static const MegatonHost menu_host{settings_get, settings_set, save_telemetry, take_screenshot, quit_to_home,
+                                       megaton_update_action, megaton_update_get, "MEGATON",
+                                       g_menu_version.c_str()};
+    megaton_bind(menu_host);
+    megaton_update_init(g_game_dir.c_str());
+}
 // Starts the renderer (and audio) before the game starts. false: no usable Vulkan (the host then runs headless).
 bool host_window_open()
 {
-    raise_clocks();                                 // handheld maxima by default (see the clock section above)
+    // dev launcher smoke tests (emulators/servers often lack clkrst): the menu does not need the boost clocks
+#ifdef MEGATON_DEV_LAUNCHER_ONLY
+    if (!g_dev_launcher_only)
+#endif
+        raise_clocks();     // handheld maxima by default (see the clock section above)
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&g_pad);
     // closing from HOME (or the system shutting down) asks first instead of ending the process at once: the loop
@@ -591,6 +616,26 @@ bool host_window_open()
     NWindow* win = nwindowGetDefault();
     const uint32_t w = 1280, h = 720;               // the handheld screen's native size (docked: scaled to 1080p)
     nwindowSetDimensions(win, w, h);
+#ifdef MEGATON_DEV_LAUNCHER_ONLY
+    // Dev-only launcher smoke test on emulators (Eden cannot run NVK's nvdrv path): the same menu pixels go straight
+    // to a CPU framebuffer, no Vulkan instance or shaders. Never compiled into a release build.
+    if (g_dev_launcher_only)
+    {
+        Result rc = framebufferCreate(&g_dev_fb, win, w, h, PIXEL_FORMAT_BGRA_8888, 2);
+        if (R_SUCCEEDED(rc)) rc = framebufferMakeLinear(&g_dev_fb);
+        if (R_FAILED(rc))
+        {
+            char m[128];
+            snprintf(m, sizeof m, "[switch] DEV launcher-only mode: software framebuffer failed (0x%x)\n", rc);
+            fnv_host_log(m);
+            return false;
+        }
+        g_dev_fb_on = true;
+        init_menu_host();
+        fnv_host_log("[switch] DEV launcher-only mode: software framebuffer 1280x720 (no Vulkan)\n");
+        return true;
+    }
+#endif
     {
         // Mesa's disk cache for compiled shaders/pipelines: NVK compiles a pipeline on first use, and without the cache
         // that happens again every boot (and mid-game for new state, which is the stutter). On the card it survives.
@@ -618,17 +663,7 @@ bool host_window_open()
     static const char* const exts[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_NN_VI_SURFACE_EXTENSION_NAME};
     RvkWindow rw{exts, 2, make_surface, nullptr, w, h};
     if (!rvk_init(rw)) return false;
-    load_settings();
-    std::string ver = megaton_update_version();
-    if (!ver.empty() && (ver[0] == 'v' || ver[0] == 'V')) ver.erase(0, 1);
-    ver += "  SWITCH 1";
-    static std::string g_menu_version;
-    g_menu_version = ver;
-    static const MegatonHost menu_host{settings_get, settings_set, save_telemetry, take_screenshot, quit_to_home,
-                                       megaton_update_action, megaton_update_get, "MEGATON",
-                                       g_menu_version.c_str()};
-    megaton_bind(menu_host);
-    megaton_update_init(g_game_dir.c_str());
+    init_menu_host();
     pal_d3d_enable_ring(64u << 20);
     fnv_host_log("[switch] draw ring ready\n");
     fnv_host_spawn_stack(renderer_thread, nullptr, 4u << 20);
@@ -653,6 +688,56 @@ bool host_window_open()
 // from the HOME menu. Never returns.
 static std::atomic<int> g_quit_code{-1};
 static std::atomic<bool> g_loop_running{false};
+#ifdef MEGATON_DEV_LAUNCHER_ONLY
+// developer-only launcher smoke tests: the game thread never starts, so this host loop submits menu frames itself
+void host_window_dev_launcher_mode()
+{
+    g_dev_launcher_only = true;
+    megaton_launcher_only(true);
+    fnv_host_log("[switch] DEV launcher-only mode: menu opened with no game files\n");
+}
+// scale the 960x540 BGRA menu (or copy the 480x148 overlay) into the 1280x720 linear framebuffer; only when it changed
+void dev_present_menu()
+{
+    if (!g_dev_fb_on) return;
+    uint32_t w = 0, h = 0;
+    uint64_t ver = 0;
+    bool full = true;
+    const uint8_t* src = megaton_frame(&w, &h, &ver, &full);
+    if (!src) return;
+    static uint64_t shown_ver = ~0ull;
+    static uint32_t shown_w = 0, shown_h = 0;
+    static bool shown_full = false;
+    if (ver == shown_ver && w == shown_w && h == shown_h && full == shown_full) return;
+    u32 stride = 0;
+    uint32_t* dst = (uint32_t*)framebufferBegin(&g_dev_fb, &stride);
+    if (!dst) return;
+    const uint32_t dst_w = 1280, dst_h = 720;
+    const size_t dst_pitch = stride / sizeof(uint32_t);
+    const uint32_t* s = (const uint32_t*)src;
+    if (full)
+    {
+        for (uint32_t y = 0; y < dst_h; ++y)
+        {
+            const uint32_t sy = y * h / dst_h;
+            const uint32_t* srow = s + (size_t)sy * w;
+            uint32_t* drow = dst + (size_t)y * dst_pitch;
+            for (uint32_t x = 0; x < dst_w; ++x) drow[x] = srow[x * w / dst_w];
+        }
+    }
+    else
+    {
+        for (uint32_t y = 0; y < dst_h; ++y) memset(dst + (size_t)y * dst_pitch, 0, dst_w * 4);
+        for (uint32_t y = 0; y < h && 8 + y < dst_h; ++y)
+            memcpy(dst + (size_t)(8 + y) * dst_pitch + 8, s + (size_t)y * w, w * 4);
+    }
+    framebufferEnd(&g_dev_fb);
+    shown_ver = ver;
+    shown_w = w;
+    shown_h = h;
+    shown_full = full;
+}
+#endif
 // the game asked to quit (Exit Game ends in ExitProcess on the game's thread): the process's main thread ends it, the
 // same way as closing from HOME, so the applet exit lock is released and hbmenu comes back
 bool host_window_request_exit(int code)
@@ -675,6 +760,9 @@ bool host_window_request_exit(int code)
         }
         focus = f;
         poll_pad();
+#ifdef MEGATON_DEV_LAUNCHER_ONLY
+        if (g_dev_launcher_only) dev_present_menu();
+#endif
         svcSleepThread(5000000);
     }
     int code = g_quit_code < 0 ? 0 : g_quit_code.load();

@@ -53,6 +53,8 @@ struct D3dRing
 };
 D3dRing* pal_d3d_ring();
 void pal_d3d_enable_ring(uint32_t bytes);
+// developer launcher-only testing: submit a frame with no guest device so the renderer draws the menu overlay alone
+void pal_d3d_present_menu();
 
 const PalEntry* pal_d3d9_entries();    // Direct3DCreate9
 const char* pal_d3d9_adapter_name();
