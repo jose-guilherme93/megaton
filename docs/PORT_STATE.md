@@ -40,7 +40,9 @@ anywhere is the useful next contribution.
 - Self-update: on boot the launcher checks `releases/latest` and compares its `tag_name` with the build's
   `VERSION_TAG` (`port/switch/fo3/Makefile`, default `v0.2-alpha`; **bump it in each release**). `fo3.nsp` is
   downloaded to `sdmc:/switch/megaton/update/` and installed over the running title through NCM/NS (same SD
-  storage, CNMT decrypted with the console keys via `spl`, no ticket needed for the homebrew NSP); then reboots.
+  storage, CNMT decrypted with the console keys via `spl`, no ticket needed for the homebrew NSP). Applying it
+  never reboots the console: the menu asks for a second **A**, then closes Megaton so the new build is used on the next
+  launch (see section 12aa). A player once had a single press reboot the console; that code is gone.
   The old version's NCAs are removed after the new record is committed. The checker waits for `nifm` internet status
   (6 s on boot, no wait on manual retry), reports offline explicitly, never logs while holding its UI mutex, and the
   launcher retries once when opened after a failed boot check. Requires Wi-Fi and the NSP on the SD card.
@@ -55,7 +57,7 @@ port/recomp/
   host_posix.cpp        the Switch host: guest window, VirtualAlloc, threads, log, fault reports, profile flush
   host_window_switch.cpp the console: surface, audio, pad, clocks, settings store, menu actions, telemetry
   megaton_ui.*          the in-game menu and stats panel (drawn with a 5x7 font, blitted by the renderer)
-  megaton_updater.*     self-update: GitHub latest-release check (libcurl), NSP download, NCM/NS install, reboot
+  megaton_updater.*     self-update: GitHub latest-release check (libcurl), NSP download, NCM/NS install
   pal_kernel.cpp        Win32 kernel + files + threads + sync primitives
   pal_fs_std.cpp        stdio file backend used by pal_kernel (case-insensitive cache, saves, 512 KB .bsa read-ahead)
   pal_d3d9.cpp          D3D9 -> command ring, textures/buffers/shaders/state
@@ -129,7 +131,7 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
 ## 6. Menu, overlays, telemetry, logs
 
 - **In-game menu:** `L + R + D-pad up`. Items: Resume, **Update NSP** (GitHub release check, update banner,
-  download + NCM/NS install + reboot), FPS counter, Stats overlay, Frame limit (off/30/60, default 30), Antialiasing
+  download + NCM/NS install + close), FPS counter, Stats overlay, Frame limit (off/30/60, default 30), Antialiasing
   (off/FXAA/FXAA+sharp), Skip intro, Graphics preset, Screenshot, Save telemetry, Quit (double press). While open the
   game receives neutral pad input.
 - **Antialiasing:** the game asks D3D9 for no multisampling, so its edges are hard. The renderer runs **FXAA** as one
@@ -337,6 +339,15 @@ use). The override now empties `sIntroMovie`, `SIntroSequence` and `SMainMenuMov
 So the freezes are seconds long, not frames: the game's thread blocks. `ReadFile` is the archive stream reading from the card
 on the game's thread, and every read over 40 ms is now logged as `[fs] slow read <file> @<offset> want/got: <ms>` so the
 stall line and the file can be matched. The intro movie (3 s, once) is gone with `intro=1`.
+
+## 12aa. Self-update never reboots the console
+
+The updater (section 2) installs the NSP over the running title through NCM/NS. Applying an update used to call
+`bpcRebootSystem()`, so a single press of the update item after the install **rebooted the player's Switch without
+asking**. That is never acceptable: the system is the player's, and a game must not restart it. The path is gone — no
+`bpc` call exists in the port. Once an update is installed, the menu asks for a second **A**, says explicitly that there
+is no reboot, and closes Megaton back to the home menu; the new build is used the next time it is opened. The same rule
+applies to any future feature: ask, then close the app at most, never power/reboot the console.
 
 ## 13. Open issues
 

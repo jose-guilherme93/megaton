@@ -68,8 +68,9 @@ of Fallout 3 GOTY (PC 1.7.0.3, patched with the Fallout Anniversary Patcher) on 
    the same combo to close it.
 
    - **Update NSP** — checks the latest GitHub release at boot. When a newer release exists, a banner appears at the top
-     of the launcher; select **Update NSP** and press **A** to download `fo3.nsp`, install it over the current title and
-     restart. With no update it shows **UP TO DATE**; **A** re-checks on demand. This needs the console connected to
+     of the launcher; select **Update NSP** and press **A** to download `fo3.nsp` and install it over the current title.
+     Once installed, **A** twice closes Megaton (back to the home menu) so the new build is used the next time you open
+     it — the console is **never rebooted**. With no update it shows **UP TO DATE**; **A** re-checks on demand. This needs the console connected to
      Wi-Fi/internet and the NSP installed on the **SD card**. If Wi-Fi is off, connect it and press **A** again; the
      banner shows the error reason.
    - **FPS counter**, **Stats overlay** — on/off diagnostics.

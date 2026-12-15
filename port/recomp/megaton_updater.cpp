@@ -1021,9 +1021,9 @@ void install_thread(void*)
         g_info.progress = 100;
         g_info.state = MEGATON_UPDATE_DONE;
         snprintf(g_info.latest, sizeof g_info.latest, "%s", tag.c_str());
-        snprintf(g_info.message, sizeof g_info.message, "update %s installed; restart to apply", tag.c_str());
+        snprintf(g_info.message, sizeof g_info.message, "update %s installed; close Megaton to apply", tag.c_str());
     }
-    ulog("update %s installed; waiting for restart", tag.c_str());
+    ulog("update %s installed; close Megaton and open it again to use it", tag.c_str());
 }
 
 void start_check(int wait_ms)
@@ -1048,16 +1048,13 @@ void start_install()
     }
 }
 
-void restart_system()
+// Never reboot the console. Applying an update means closing Megaton and opening it again from the home menu; the
+// system belongs to the player and nothing in a game may restart it behind their back. The menu asks for a second
+// confirmation before calling this.
+void close_to_apply()
 {
-    fnv_host_log("[update] restarting console to apply update\n");
+    fnv_host_log("[update] closing Megaton to apply the update (no reboot)\n");
     host_flush_log();
-    if (R_SUCCEEDED(bpcInitialize()))
-    {
-        bpcRebootSystem();
-        bpcExit();
-    }
-    // fallback: close the app and let the home menu launch the new build
     host_window_request_exit(0);
 }
 
@@ -1086,7 +1083,7 @@ void megaton_update_action()
         std::lock_guard<std::mutex> lk(g_mx);
         st = g_info.state;
     }
-    if (st == MEGATON_UPDATE_DONE) restart_system();
+    if (st == MEGATON_UPDATE_DONE) close_to_apply();
     else if (st == MEGATON_UPDATE_AVAILABLE) start_install();
     else if (st == MEGATON_UPDATE_IDLE || st == MEGATON_UPDATE_UP_TO_DATE || st == MEGATON_UPDATE_ERROR)
         start_check(0);

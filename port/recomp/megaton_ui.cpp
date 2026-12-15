@@ -171,7 +171,7 @@ std::string value_of(int item)
             case MEGATON_UPDATE_INSTALLING:
                 snprintf(b, sizeof b, "INSTALLING %d%%", g_update.progress);
                 return b;
-            case MEGATON_UPDATE_DONE: return "RESTART TO APPLY";
+            case MEGATON_UPDATE_DONE: return "CLOSE TO APPLY";
             case MEGATON_UPDATE_UP_TO_DATE: return "UP TO DATE";
             case MEGATON_UPDATE_ERROR: return "FAILED - RETRY";
             default: return "CHECK NOW";
@@ -259,11 +259,26 @@ void cycle(int dir)
 void do_action()
 {
     static bool quit_armed = false;
+    static bool update_close_armed = false;
     switch (g_sel)
     {
         case kResume: g_open = false; g_dirty = true; break;
         case kUpdate:
-            if (g_host.update_action) g_host.update_action();
+            // An installed update is applied by closing Megaton and opening it again. That is the player's choice,
+            // never something done behind their back, so it takes a second A and it never reboots the console.
+            if (g_update.state == MEGATON_UPDATE_DONE)
+            {
+                if (!update_close_armed)
+                {
+                    update_close_armed = true;
+                    status("update installed - press A again to close Megaton (no reboot; open it again for the new "
+                           "build), B to stay");
+                }
+                else if (g_host.update_action)
+                    g_host.update_action();
+            }
+            else if (g_host.update_action)
+                g_host.update_action();
             break;
         case kFps:
         case kStats:
@@ -289,6 +304,7 @@ void do_action()
         default: break;
     }
     if (g_sel != kQuit) quit_armed = false;
+    if (g_sel != kUpdate) update_close_armed = false;
 }
 
 void draw()
@@ -331,7 +347,7 @@ void draw()
                 break;
             case MEGATON_UPDATE_DONE:
                 bg = rgb(74, 190, 112);
-                snprintf(text, sizeof text, "UPDATE %s INSTALLED - PRESS A TO RESTART", tag.c_str());
+                snprintf(text, sizeof text, "UPDATE %s INSTALLED - A TWICE CLOSES MEGATON (NO REBOOT)", tag.c_str());
                 break;
             default:
                 bg = rgb(196, 72, 72);

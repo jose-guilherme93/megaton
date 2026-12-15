@@ -5,7 +5,8 @@
 
 // Call once after the game folder is known (sdmc:/switch/megaton). Starts the background check for a new release.
 void megaton_update_init(const char* game_dir);
-// The "UPDATE NSP" menu action: check, download+install, or restart once installed, depending on the state.
+// The "UPDATE NSP" menu action: check, download+install, or (once installed, after the menu's confirmation) close
+// Megaton so the new build is used on the next launch. It never reboots the console.
 void megaton_update_action();
 // Thread-safe copy of the current state for the menu.
 void megaton_update_get(MegatonUpdateInfo* out);
