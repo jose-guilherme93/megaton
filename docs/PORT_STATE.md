@@ -405,6 +405,16 @@ Slow archive reads, for reference (a 4.8 MB read of Textures.bsa is 61 ms: the c
 And one 7.8 s stall in the game's own code (`no platform call`) whose return addresses are now printed, to map with
 f3_decomp.
 
+## 12x. Async save writes (2026-12-16)
+
+The worst hitches of a Rivet City session are autosaves: `autosave.fos.tmp` written in dozens of 100-200 ms calls
+on the game's main thread, six frames over 1 s (up to 4 s) in one session. `pal_fs_std.cpp` now buffers the writes of
+files under `Saves/` and one worker thread puts them on the card in 256 KB chunks while the game runs; close waits for
+it and writes what is left itself before `fflush`/`fclose`. Any failure (no worker, no memory, a write error, or a
+seek/read/tell with data pending) drains the buffer in order on the calling thread and returns to the plain write: the
+worst case is the old behavior. Checked on the host (content, order, seek, tell, read-back, two files at once, plain
+files): all pass. Not yet tested on hardware.
+
 ## 12y. The pipeline storm (River City, 2026-12-16)
 
 A session on hardware went from 35–60 fps to 2 fps in River City and stayed there. `perf.jsonl` (perf_log=1) and

@@ -13,9 +13,11 @@
 #include <string.h>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <cctype>
 #include <new>
@@ -196,6 +198,12 @@ struct PalFile
     std::vector<unsigned char> cache;
     int64_t cache_off = -1;
     size_t cache_len = 0;
+    // Async writes of save files (aw_ below): the game's write calls append here and a worker puts them on the SD
+    // card, so a 2 s autosave does not stop the game. abusy: the worker is writing a chunk; afailed: it could not,
+    // and the rest is written synchronously at close (the fallback is the plain write).
+    bool aw = false, abusy = false, afailed = false;
+    std::vector<unsigned char> abuf;
+    size_t aoff = 0;
 };
 
 namespace {
@@ -215,6 +223,100 @@ size_t readahead_bytes()
         return (size_t)kb * 1024;
     }();
     return v;
+}
+} // namespace
+
+// ---- async writes of save files ------------------------------------------------------------------------------------
+// The game writes a save (a few MB) in many small calls on its main thread; on the SD card each costs 100-200 ms and
+// an autosave stops the game for 2-4 s (measured: perf.jsonl slow file_write events). Here a save's write calls only
+// append to a memory buffer and one worker thread puts it on the card while the game keeps running. Order per file is
+// kept: the worker writes front to back, and close waits for it and writes what is left itself before fflush/fclose.
+//
+// The fallback is always the plain synchronous write: if the worker cannot start, the buffer cannot be allocated, the
+// worker hits an error, or the game seeks/reads/tells the file while data is pending, everything pending is written
+// in order on the calling thread and the file goes back to writing directly. Nothing is lost; the worst case is the
+// old behavior.
+namespace {
+std::mutex g_aw_mx;
+std::condition_variable g_aw_cv;
+std::vector<PalFile*> g_aw_files;
+bool g_aw_started = false, g_aw_ok = false;
+constexpr size_t kAwChunk = 256 * 1024;      // bytes per background write
+constexpr size_t kAwPending = 8u << 20;      // the game thread waits for the worker beyond this
+constexpr size_t kAwLimit = 64u << 20;       // bigger files are not buffered
+
+void aw_worker(void*)
+{
+    for (;;)
+    {
+        PalFile* job = nullptr;
+        size_t from = 0, len = 0;
+        {
+            std::unique_lock<std::mutex> lk(g_aw_mx);
+            g_aw_cv.wait(lk, [] {
+                for (PalFile* p : g_aw_files)
+                    if (!p->abusy && !p->afailed && p->aoff < p->abuf.size()) return true;
+                return false;
+            });
+            for (PalFile* p : g_aw_files)
+                if (!p->abusy && !p->afailed && p->aoff < p->abuf.size()) { job = p; break; }
+            if (!job) continue;
+            job->abusy = true;
+            from = job->aoff;
+            len = std::min(kAwChunk, job->abuf.size() - from);
+        }
+        const size_t w = fwrite(job->abuf.data() + from, 1, len, job->f);
+        {
+            std::lock_guard<std::mutex> lk(g_aw_mx);
+            job->abusy = false;
+            if (w == len) job->aoff += len;
+            else job->afailed = true;
+            g_aw_cv.notify_all();
+        }
+    }
+}
+
+bool aw_start()
+{
+    std::lock_guard<std::mutex> lk(g_aw_mx);
+    if (g_aw_started) return g_aw_ok;
+    g_aw_started = true;
+#ifdef __SWITCH__
+    g_aw_ok = fnv_host_spawn_stack(aw_worker, nullptr, 1u << 20) != 0;
+#else
+    std::thread(aw_worker, nullptr).detach();
+    g_aw_ok = true;
+#endif
+    return g_aw_ok;
+}
+
+bool aw_path(const std::string& real)    // only the game's saves
+{
+    return real.find("/Saves/") != std::string::npos;
+}
+
+// Writes everything pending, in order, on the calling thread, then takes the file out of the async set. p->mx is
+// held by the caller (or the file is closing).
+void aw_drain(PalFile* p)
+{
+    std::unique_lock<std::mutex> lk(g_aw_mx);
+    g_aw_cv.wait(lk, [&] { return !p->abusy; });
+    p->abusy = true;                         // the worker leaves it alone while we write
+    while (p->aoff < p->abuf.size())
+    {
+        const size_t from = p->aoff, len = p->abuf.size() - from;
+        lk.unlock();
+        const size_t w = fwrite(p->abuf.data() + from, 1, len, p->f);
+        lk.lock();
+        p->aoff += w;
+        if (w != len) { p->afailed = true; break; }
+    }
+    if (p->aoff >= p->abuf.size()) { p->abuf.clear(); p->aoff = 0; }
+    p->abusy = false;
+    p->aw = false;
+    for (size_t i = 0; i < g_aw_files.size(); ++i)
+        if (g_aw_files[i] == p) { g_aw_files.erase(g_aw_files.begin() + i); break; }
+    g_aw_cv.notify_all();
 }
 } // namespace
 
@@ -249,6 +351,12 @@ PalFile* pal_fs_open(const char* path, const char* mode)
     PalFile* pf = new (std::nothrow) PalFile;
     if (!pf) { fclose(f); return nullptr; }
     pf->f = f;
+    if (mode[0] == 'w' && aw_path(real) && aw_start())
+    {
+        std::lock_guard<std::mutex> lk(g_aw_mx);
+        pf->aw = true;
+        g_aw_files.push_back(pf);
+    }
     if (!strcmp(mode, "rb") && bsa_name(real) && readahead_bytes() >= 4096)
     {
         if (fseeko(f, 0, SEEK_END) == 0)
@@ -263,6 +371,7 @@ PalFile* pal_fs_open(const char* path, const char* mode)
 size_t pal_fs_read(void* buf, size_t n, PalFile* p)
 {
     std::lock_guard<std::mutex> lk(p->mx);
+    if (p->aw) aw_drain(p);                 // a read sees what was written before it
     if (!p->cacheable) return fread(buf, 1, n, p->f);
     if (n == 0 || p->pos < 0 || p->pos >= p->size) return 0;
     unsigned char* out = (unsigned char*)buf;
@@ -306,6 +415,29 @@ size_t pal_fs_write(const void* buf, size_t n, PalFile* p)
 {
     std::lock_guard<std::mutex> lk(p->mx);
     ++g_changes;
+    if (p->aw)
+    {
+        bool appended = false;
+        {
+            std::unique_lock<std::mutex> al(g_aw_mx);
+            try
+            {
+                p->abuf.insert(p->abuf.end(), (const unsigned char*)buf, (const unsigned char*)buf + n);
+                appended = true;
+            }
+            catch (const std::bad_alloc&) {}
+            if (appended && p->abuf.size() <= kAwLimit)
+            {
+                g_aw_cv.notify_all();
+                // backpressure: do not eat the heap faster than the card takes it
+                while (!p->afailed && p->abuf.size() - p->aoff > kAwPending)
+                    g_aw_cv.wait_for(al, std::chrono::milliseconds(20));
+                if (!p->afailed) return n;
+            }
+        }
+        aw_drain(p);                        // in order; includes this chunk when it was appended
+        if (appended) return n;
+    }
     if (!p->cacheable) return fwrite(buf, 1, n, p->f);
     if (fseeko(p->f, (off_t)p->pos, SEEK_SET) != 0) return 0;
     const size_t got = fwrite(buf, 1, n, p->f);
@@ -318,6 +450,7 @@ size_t pal_fs_write(const void* buf, size_t n, PalFile* p)
 int pal_fs_seek(PalFile* p, int64_t off, int whence)
 {
     std::lock_guard<std::mutex> lk(p->mx);
+    if (p->aw) aw_drain(p);                 // a seek needs the data on the card first (order)
     if (!p->cacheable) return fseeko(p->f, off, whence);
     const int64_t base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? p->pos : p->size;
     const int64_t np = base + off;
@@ -328,15 +461,19 @@ int pal_fs_seek(PalFile* p, int64_t off, int whence)
 int64_t pal_fs_tell(PalFile* p)
 {
     std::lock_guard<std::mutex> lk(p->mx);
+    if (p->aw) aw_drain(p);                 // ftello would not see the buffered bytes
     return p->cacheable ? p->pos : (int64_t)ftello(p->f);
 }
 void pal_fs_flush(PalFile* p)
 {
     std::lock_guard<std::mutex> lk(p->mx);
+    if (p->aw) aw_drain(p);
     fflush(p->f);
 }
 void pal_fs_close(PalFile* p)
 {
+    if (p->aw) aw_drain(p);                 // everything on the card before the game renames/reopens it
+    fflush(p->f);
     fclose(p->f);
     delete p;
 }
