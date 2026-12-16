@@ -17,7 +17,7 @@
 namespace {
 
 const uint32_t kW = 960, kH = 540;                   // the menu
-const uint32_t kStatsW = 480, kStatsMaxH = 200;      // the stats panel (1:1 at the top-left; height follows fields)
+const uint32_t kStatsW = 480, kStatsMaxH = 240;      // the stats panel (1:1 at the top-left; height follows fields)
 constexpr uint32_t rgb(uint32_t r, uint32_t g, uint32_t b) { return 0xff000000u | (r << 16) | (g << 8) | b; }
 // Phosphor green CRT palette: near-black green screen, monochrome green type, inverted bright selection bar.
 // Amber/red are used only for update warnings and compile notices so they read at a glance.
@@ -306,7 +306,6 @@ bool g_open = false;
 bool g_launcher_only = false;                        // developer-only: menu without a game (megaton_launcher_only)
 #endif
 int g_tab = 0;
-int g_row[3] = {0, 0, 0};
 bool g_quit_armed = false;
 uint64_t g_version = 1;
 bool g_dirty = true;
@@ -324,8 +323,11 @@ std::vector<uint32_t> g_px((size_t)kW * kH, kBg);
 std::vector<uint32_t> g_stats_px((size_t)kStatsW * kStatsMaxH, kBg);
 MegatonHost g_host{};
 
-enum Tab { kTabGame, kTabGraphics, kTabTelemetry, kTabCount };
-const char* const kTabLabels[kTabCount] = {"GAME", "GRAPHICS", "TELEMETRY"};
+enum Tab { kTabGame, kTabGraphics, kTabPerf, kTabTelemetry, kTabCount };
+const char* const kTabLabels[kTabCount] = {"GAME", "GRAPHICS", "PERF", "TELEMETRY"};
+// one selected row per tab (it used to be g_row[3] with three tabs: the fourth tab wrote over g_quit_armed next to it,
+// and every action reset the telemetry selection)
+int g_row[kTabCount] = {};
 
 enum Item
 {
@@ -335,6 +337,13 @@ enum Item
     kGraphics,
     kLimit,
     kAA,
+    kPerfShadow,
+    kPerfGrass,
+    kPerfDecal,
+    kPerfWater,
+    kPerfHdr,
+    kPerfLod,
+    kPerfActors,
     kStats,
     kStatsFps,
     kStatsFrame,
@@ -350,12 +359,15 @@ enum Item
 };
 const char* const kLabels[kCount] = {
     "RESUME GAME",    "UPDATE NSP",     "QUIT TO HOME MENU", "GRAPHICS PRESET", "FRAME LIMIT",    "ANTIALIASING",
-    "STATS OVERLAY",  "FPS",            "FRAME TIME",        "GPU TIME",        "MEMORY",         "CLOCKS",
-    "SHADERS",        "DISPLAY",        "TAKE SCREENSHOT",   "SAVE TELEMETRY",  "MARK SCENE",
+    "SHADOWS OFF",    "GRASS OFF",      "DECALS OFF",        "WATER OFF",       "HDR OFF",        "SHORT LOD",
+    "NEAR ACTORS",    "STATS OVERLAY",  "FPS",               "FRAME TIME",      "GPU TIME",       "MEMORY",
+    "CLOCKS",         "SHADERS",        "DISPLAY",           "TAKE SCREENSHOT", "SAVE TELEMETRY", "MARK SCENE",
 };
 
 static const Item kGameItems[] = {kResume, kUpdate, kQuit};
 static const Item kGraphicsItems[] = {kGraphics, kLimit, kAA};
+// The performance reductions: each one is an extra INI override on top of the preset, applied at the next start.
+static const Item kPerfItems[] = {kPerfShadow, kPerfGrass, kPerfDecal, kPerfWater, kPerfHdr, kPerfLod, kPerfActors};
 static const Item kTelemetryClosed[] = {kStats, kScreenshot, kMark, kTelemetry};
 static const Item kTelemetryOpen[] = {kStats,  kStatsFps,  kStatsFrame, kStatsGpu, kStatsMem,
                                       kStatsClocks, kStatsShaders, kStatsDisplay, kScreenshot, kMark, kTelemetry};
@@ -374,6 +386,22 @@ const StatChild kStatChildren[] = {
 };
 
 bool is_stats_child(Item it) { return it >= kStatsFps && it <= kStatsDisplay; }
+
+// The megaton.ini key behind each performance reduction (host_window_switch.cpp turns them into INI overrides).
+const char* perf_key(Item it)
+{
+    switch (it)
+    {
+    case kPerfShadow: return "perf_shadows";
+    case kPerfGrass: return "perf_grass";
+    case kPerfDecal: return "perf_decals";
+    case kPerfWater: return "perf_water";
+    case kPerfHdr: return "perf_hdr";
+    case kPerfLod: return "perf_lod";
+    case kPerfActors: return "perf_actors";
+    default: return "";
+    }
+}
 
 const StatChild* child_info(Item it)
 {
@@ -400,9 +428,10 @@ void refresh_update()
 }
 bool update_banner_visible()
 {
+    // Only a release worth acting on: an offline console or a failed check is not the player's business (the check
+    // retries quietly when the menu opens). An install in progress or done stays visible.
     return g_update.state == MEGATON_UPDATE_AVAILABLE || g_update.state == MEGATON_UPDATE_DOWNLOADING ||
-           g_update.state == MEGATON_UPDATE_INSTALLING || g_update.state == MEGATON_UPDATE_DONE ||
-           g_update.state == MEGATON_UPDATE_ERROR;
+           g_update.state == MEGATON_UPDATE_INSTALLING || g_update.state == MEGATON_UPDATE_DONE;
 }
 
 std::string setting(const char* key)
@@ -440,6 +469,11 @@ void visible_items(const Item** out, int* count)
         *out = kGraphicsItems;
         *count = (int)(sizeof kGraphicsItems / sizeof kGraphicsItems[0]);
     }
+    else if (g_tab == kTabPerf)
+    {
+        *out = kPerfItems;
+        *count = (int)(sizeof kPerfItems / sizeof kPerfItems[0]);
+    }
     else if (stats_master_on())
     {
         *out = kTelemetryOpen;
@@ -475,9 +509,10 @@ std::string value_of(Item item)
     if (item == kUpdate)
     {
         char b[64];
+        // Nothing to show when there is no update, the console is offline or the check failed: silent, unless there
+        // is a release to act on or an install to follow.
         switch (g_update.state)
         {
-            case MEGATON_UPDATE_CHECKING: return "CHECKING...";
             case MEGATON_UPDATE_AVAILABLE: return upper(g_update.latest[0] ? g_update.latest : "new release") + " AVAILABLE";
             case MEGATON_UPDATE_DOWNLOADING:
                 snprintf(b, sizeof b, "DOWNLOADING %d%%", g_update.progress);
@@ -486,9 +521,7 @@ std::string value_of(Item item)
                 snprintf(b, sizeof b, "INSTALLING %d%%", g_update.progress);
                 return b;
             case MEGATON_UPDATE_DONE: return "RESTART TO APPLY";
-            case MEGATON_UPDATE_UP_TO_DATE: return "UP TO DATE";
-            case MEGATON_UPDATE_ERROR: return "FAILED - RETRY";
-            default: return "CHECK NOW";
+            default: return "";
         }
     }
     if (item == kLimit)
@@ -508,6 +541,7 @@ std::string value_of(Item item)
         std::string g = upper(setting("graphics"));
         return g.empty() ? "MEDIUM" : g;
     }
+    if (item >= kPerfShadow && item <= kPerfActors) return setting_on(perf_key(item)) ? "ON" : "OFF";
     return "";
 }
 
@@ -571,6 +605,14 @@ void change_item(int dir)
         set_setting("aa", next);
         status(!strcmp(next, "off") ? "antialiasing off" : !strcmp(next, "fxaa") ? "FXAA on" : "FXAA + sharpening on");
     }
+    else if (item >= kPerfShadow && item <= kPerfActors)
+    {
+        const char* k = perf_key(item);
+        const bool on = setting_on(k);
+        set_setting(k, on ? "0" : "1");
+        status(std::string(kLabels[item]) + (on ? ": OFF" : ": ON") + " (restart the game to apply)");
+    }
+
     else if (item == kGraphics)
     {
         const char* g = next_graphics(dir);
@@ -602,6 +644,13 @@ void do_action()
         case kGraphics:
         case kLimit:
         case kAA:
+        case kPerfShadow:
+        case kPerfGrass:
+        case kPerfDecal:
+        case kPerfWater:
+        case kPerfHdr:
+        case kPerfLod:
+        case kPerfActors:
         case kStats:
         case kStatsFps:
         case kStatsFrame:
@@ -670,8 +719,8 @@ void draw_menu()
     fill_rect(px, W, H, 40, 85, 96, 2, kPhos);
     for (int i = 0; i < 8; ++i) fill_rect(px, W, H, W - 46 - i * 12, 85, 6, 2, kPhosFaint);
 
-    // The update banner: a full-width strip under the header whenever a release is available, in progress, done or
-    // failed. It is what the user sees first when opening the launcher.
+    // The update banner: a full-width strip under the header when a release is available, being installed or done.
+    // Nothing for offline or a failed check (see update_banner_visible).
     const bool banner = update_banner_visible();
     if (banner)
     {
@@ -724,7 +773,7 @@ void draw_menu()
         }
     }
 
-    // Pip-Boy tab bar: three pages (Game, Graphics, Telemetry), switched with L/R.
+    // Pip-Boy tab bar: four pages (Game, Graphics, Perf, Telemetry), switched with L/R.
     const int tab_y = banner ? 144 : 96;
     const int tab_h = 28;
     const int tabs_x = 30, tabs_w = W - 60, tab_gap = 6;
@@ -899,7 +948,55 @@ void draw_menu()
     ++g_version;
 }
 
-// the stats panel: each enabled field is one line (height follows the selected fields), redrawn at most four times a
+// A line in the stats panel's pixel buffer (Bresenham, clipped).
+void draw_line(uint32_t* px, int sw, int sh, int x0, int y0, int x1, int y1, uint32_t c)
+{
+    int dx = x1 - x0, dy = y1 - y0;
+    const int sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1;
+    dx = dx < 0 ? -dx : dx;
+    dy = dy < 0 ? -dy : dy;
+    int err = dx - dy;
+    for (;;)
+    {
+        if (x0 >= 0 && x0 < sw && y0 >= 0 && y0 < sh) px[(size_t)y0 * sw + x0] = c;
+        if (x0 == x1 && y0 == y1) break;
+        const int e2 = 2 * err;
+        if (e2 > -dy) { err -= dy; x0 += sx; }
+        if (e2 < dx) { err += dx; y0 += sy; }
+    }
+}
+
+// The frame-time history: one point per 0.5 s slice (the worst frame in it), a fixed scale of at least 50 ms so a
+// calm run looks calm, the 30 fps budget as a dotted line, yellow past 33 ms and red past 60 ms.
+void draw_spark(uint32_t* px, int W, int H, int y0)
+{
+    const int x0 = 12, gw = W - 24, gh = 36;
+    const uint32_t vmax = g_stats.spark_max_ms > 50 ? g_stats.spark_max_ms : 50;
+    fill_rect(px, W, H, x0, y0, gw, 1, kLine);
+    fill_rect(px, W, H, x0, y0 + gh - 1, gw, 1, kLine);
+    fill_rect(px, W, H, x0, y0, 1, gh, kLine);
+    fill_rect(px, W, H, x0 + gw - 1, y0, 1, gh, kLine);
+    auto yv = [&](uint32_t ms) { return y0 + gh - 2 - (int)((uint64_t)(gh - 3) * (ms > vmax ? vmax : ms) / vmax); };
+    const int y33 = yv(33);
+    for (int x = x0 + 1; x < x0 + gw - 1; x += 4) fill_rect(px, W, H, x, y33, 2, 1, kPhosFaint);
+    int lastx = -1, lasty = 0;
+    for (int i = 0; i < g_stats.spark_n; ++i)
+    {
+        const uint32_t ms = g_stats.spark[i];
+        const int x = x0 + 1 + (gw - 2) * i / (g_stats.spark_n > 1 ? g_stats.spark_n - 1 : 1);
+        const int y = yv(ms);
+        const uint32_t c = ms > 60 ? kErr : ms > 33 ? kWarn : kPhos;
+        if (lastx < 0) fill_rect(px, W, H, x, y, 1, 1, c);
+        else draw_line(px, W, H, lastx, lasty, x, y, c);
+        lastx = x;
+        lasty = y;
+    }
+    char b[24];
+    snprintf(b, sizeof b, "%u MS", vmax);
+    draw_text(px, W, H, x0 + gw - text_width(1, b) - 3, y0 + 2, 1, kPhosDim, b);
+}
+
+// the stats panel: each enabled field is one row (height follows the selected fields), redrawn at most four times a
 // second (each redraw is an upload). Master stats switch and child fields live in Telemetry > Stats overlay.
 void draw_stats()
 {
@@ -911,25 +1008,28 @@ void draw_stats()
     const bool shaders_on = setting_on("stats_shaders");
     const bool display_on = setting_on("stats_display");
 
-    struct Line { char text[96]; uint32_t color; };
-    Line lines[8];
+    struct Row { char text[96]; uint32_t color; int h; bool graph; };
+    Row rows[9];
     int n = 0;
-    auto add = [&](const char* text, uint32_t color) {
-        if (n >= 8) return;
-        snprintf(lines[n].text, sizeof lines[n].text, "%s", text);
-        lines[n].color = color;
+    auto add = [&](const char* text, uint32_t color, bool graph = false) {
+        if (n >= 9) return;
+        snprintf(rows[n].text, sizeof rows[n].text, "%s", text);
+        rows[n].color = color;
+        rows[n].h = graph ? 44 : 22;
+        rows[n].graph = graph;
         ++n;
     };
     char b[96];
     if (fps_on)
     {
-        snprintf(b, sizeof b, "FPS %.1f", g_stats.fps);
+        snprintf(b, sizeof b, "FPS %.0f  AVG %.0f  1%%LOW %.0f", g_stats.fps, g_stats.avg_fps, g_stats.low_1pct);
         add(b, kPhosHi);
     }
     if (frame_on)
     {
         snprintf(b, sizeof b, "FRAME %.1f MS  WORST %.0f MS", g_stats.frame_ms, g_stats.worst_ms);
         add(b, kPhos);
+        if (g_stats.spark && g_stats.spark_n > 1) add("", kPhos, true);   // the stutter graph
     }
     if (gpu_on)
     {
@@ -969,14 +1069,21 @@ void draw_stats()
     if (n == 0) add("STATS: NO FIELDS SELECTED", kWarn);
 
     const int W = (int)kStatsW;
-    const int H = n * 22 + 12;
+    int H = 12;
+    for (int i = 0; i < n; ++i) H += rows[i].h;
     g_stats_cur_h = (uint32_t)H;
     uint32_t* px = g_stats_px.data();
     std::fill(g_stats_px.begin(), g_stats_px.end(), rgb(1, 6, 4));
     fill_rrect(px, W, H, 0, 0, W, H, 12, rgb(8, 22, 14));
     stroke_rrect(px, W, H, 1, 1, W - 2, H - 2, 11, 1, kBezelHi);
     fill_rrect(px, W, H, 4, 4, W - 8, H - 8, 8, kBg);
-    for (int i = 0; i < n; ++i) draw_text(px, W, H, 12, 8 + i * 22, 2, lines[i].color, lines[i].text);
+    int y = 8;
+    for (int i = 0; i < n; ++i)
+    {
+        if (rows[i].graph) draw_spark(px, W, H, y);
+        else draw_text(px, W, H, 12, y, 2, rows[i].color, rows[i].text);
+        y += rows[i].h;
+    }
     draw_scanlines(px, W, H, 3);
     stroke_rrect(px, W, H, 4, 4, W - 8, H - 8, 8, 2, kGlassEdge);
     ++g_version;
@@ -988,8 +1095,10 @@ std::string stats_signature()
     for (int i = 0; i < (int)(sizeof kStatChildren / sizeof kStatChildren[0]); ++i)
         if (setting_on(kStatChildren[i].key)) flags |= 1 << i;
     char b[256];
-    snprintf(b, sizeof b, "%d %.2f %.2f %.2f %.2f %u %u %u %llu %llu %llu %s %u %u %u %u %u %u %d %d", flags,
-             g_stats.fps, g_stats.frame_ms, g_stats.gpu_ms, g_stats.worst_ms, g_stats.draws, g_stats.width,
+    snprintf(b, sizeof b, "%d %.2f %.2f %.2f %.2f %.2f %.2f %u %u %u %u %u %u %llu %llu %llu %s %u %u %u %u %u %u %d %d", flags,
+             g_stats.fps, g_stats.frame_ms, g_stats.gpu_ms, g_stats.worst_ms, g_stats.avg_fps, g_stats.low_1pct,
+             g_stats.spark_n, g_stats.spark_max_ms, g_stats.spark && g_stats.spark_n ? g_stats.spark[g_stats.spark_n - 1] : 0u,
+             g_stats.draws, g_stats.width,
              g_stats.height, (unsigned long long)g_stats.heap_free_mb, (unsigned long long)g_stats.heap_total_mb,
              (unsigned long long)g_stats.proc_free_mb, g_stats.preset ? g_stats.preset : "", g_stats.cpu_mhz,
              g_stats.gpu_mhz, g_stats.emc_mhz, g_stats.shaders_total, g_stats.shaders_compiled, g_stats.cache_kb,

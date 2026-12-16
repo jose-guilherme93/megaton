@@ -822,20 +822,27 @@ void watch_boot(void*)
         if (!g_tap_intro && getenv("FNV_SKIP_INTRO")) g_tap_intro = true;
         if (g_tap_intro)
         {
-            static int taps = 0;
+            // The opening cards (PLEASE STAND BY, Bethesda, legal) answer to a key press. Several keys and attempts:
+            // which one dismisses each card is not documented, and an attempt costs three frames of a held key.
+            static const int kKeys[] = {0x01, 0x39, 0x1c};   // DIK_ESCAPE, DIK_SPACE, DIK_RETURN
+            static int taps = 0, held = 0;
             static uint64_t down_at = 0;
             const uint64_t fr = rvk_present_count();
-            if (taps < 2 && fr >= (taps == 0 ? 100u : 220u))
+            if (held)
             {
-                pal_input_key(0x01, true);                  // DIK_ESCAPE
-                down_at = fr ? fr : 1;
-                ++taps;
-                logf("[switch] intro: Escape tap %d at frame %llu\n", taps, (unsigned long long)fr);
+                if (fr >= down_at + 3)
+                {
+                    pal_input_key(held, false);
+                    held = 0;
+                }
             }
-            else if (down_at && fr >= down_at + 3)
+            else if (taps < 6 && fr >= 60u + 80u * (uint64_t)taps)
             {
-                pal_input_key(0x01, false);
-                down_at = 0;
+                held = kKeys[taps % 3];
+                pal_input_key(held, true);
+                down_at = fr ? fr : 1;
+                logf("[switch] intro: key %02x tap %d at frame %llu\n", held, taps + 1, (unsigned long long)fr);
+                ++taps;
             }
         }
         double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_t0).count();

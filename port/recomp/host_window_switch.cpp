@@ -337,11 +337,16 @@ void load_settings()
     bool skip_intro = true;                          // start at the main menu instead of playing the intro movie
     std::string snap_frames;                         // debugging: frames whose picture is written to screenshots/
     bool mem_trace = false;                          // debugging: sampled allocation sites in the periodic stats
-    int perf_log = 0;                                // structured perf.jsonl: 0 off, 1 every 5 s, 2 every 1 s
+    int perf_log = 1;                                // structured perf.jsonl: 0 off, 1 every 5 s, 2 every 1 s
+    // the PERF tab's reductions: each one is an extra INI override on top of the graphics preset, applied at the next start
+    bool perf_shadows = false, perf_grass = false, perf_decals = false, perf_water = false;
+    bool perf_hdr = false, perf_lod = false, perf_actors = false;
     g_settings = {{"show_fps", "0"},  {"profile", "0"},    {"graphics", "medium"},
                   {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "all"},
                   {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}, {"fps_limit", "30"},
-                  {"aa", "fxaa"}, {"intro", "1"}, {"perf_log", "0"},
+                  {"aa", "fxaa"}, {"intro", "1"}, {"perf_log", "1"},
+                  {"perf_shadows", "0"}, {"perf_grass", "0"}, {"perf_decals", "0"}, {"perf_water", "0"},
+                  {"perf_hdr", "0"}, {"perf_lod", "0"}, {"perf_actors", "0"},
                   {"stats_fps", "1"}, {"stats_frame", "1"}, {"stats_gpu", "1"}, {"stats_mem", "1"},
                   {"stats_clocks", "1"}, {"stats_shaders", "1"}, {"stats_display", "1"},
                   {"snap_frames", ""}, {"mem_trace", "0"}};
@@ -372,6 +377,13 @@ void load_settings()
             if (!strcmp(key, "snap_frames")) snap_frames = val; // e.g. 20,60,120,300: PNGs of those frames
             if (!strcmp(key, "mem_trace")) mem_trace = v != 0;
             if (!strcmp(key, "perf_log")) perf_log = v < 0 ? 0 : v > 2 ? 2 : v;
+            if (!strcmp(key, "perf_shadows")) perf_shadows = v != 0;
+            if (!strcmp(key, "perf_grass")) perf_grass = v != 0;
+            if (!strcmp(key, "perf_decals")) perf_decals = v != 0;
+            if (!strcmp(key, "perf_water")) perf_water = v != 0;
+            if (!strcmp(key, "perf_hdr")) perf_hdr = v != 0;
+            if (!strcmp(key, "perf_lod")) perf_lod = v != 0;
+            if (!strcmp(key, "perf_actors")) perf_actors = v != 0;
             seen.insert(key);
         }
         fclose(f);
@@ -418,14 +430,23 @@ void load_settings()
         {"cpu_mhz", "# cpu_mhz: the CPU rate, in MHz, applied at start-up. Default 1020 (the Switch 1 handheld rate);\n"
                     "#   1785 is its boost rate, which leaves the SoC less room for the GPU and memory. 0 = the highest\n"
                     "#   rate the console offers.\ncpu_mhz=1020\n"},
-        {"gpu_mhz", "# gpu_mhz: the GPU rate. 0 = the mode's own maximum (384 MHz handheld, 768 docked), which is what\n"
-                    "#   the port uses by default; pin a lower value to trade frames for battery.\ngpu_mhz=0\n"},
+        {"gpu_mhz", "# gpu_mhz: the GPU rate. 0 (default) = the mode's stock maximum: 384 MHz handheld, 768 docked.\n"
+                    "#   The console also accepts 921 MHz (a boost above Nintendo's rates): more GPU headroom, more power\n"
+                    "#   and heat, less left for the CPU. 307 is the lowest rate.\ngpu_mhz=0\n"},
         {"mem_trace", "# mem_trace: debugging. 1 reports the busiest allocation sites in the periodic stats (one sample in\n"
                       "#   64), for tracking down a runaway allocator. Off by default.\nmem_trace=0\n"},
-        {"perf_log", "# perf_log: structured performance log for tuning: 0 off (default), 1 writes perf.jsonl next to\n"
-                     "#   megaton.log every 5 s (fps, frame-time percentiles, where the time went, memory), 2 every 1 s.\n"
-                     "#   Mark scene in the launcher splits it into benchmark segments; tools/perf_report.py reads it.\n"
-                     "perf_log=0\n"},
+        {"perf_log", "# perf_log: structured performance log for tuning: 1 (default) writes perf.jsonl next to\n"
+                     "#   megaton.log every 5 s (fps, frame-time percentiles, where the time went, memory), 2 every 1 s,\n"
+                     "#   0 turns it off. Mark scene in the launcher splits it into benchmark segments;\n"
+                     "#   tools/perf_report.py reads it.\nperf_log=1\n"},
+        {"perf_shadows", "# The PERF tab: extra reductions on top of the graphics preset, at the next start.\n"
+                         "#   perf_shadows: 1 removes all shadows (actor shadows and shadow maps)\nperf_shadows=0\n"},
+        {"perf_grass", "#   perf_grass: 1 removes grass\nperf_grass=0\n"},
+        {"perf_decals", "#   perf_decals: 1 removes decals (bullet holes, blood splats)\nperf_decals=0\n"},
+        {"perf_water", "#   perf_water: 1 removes water reflections, refractions, depth and displacement\nperf_water=0\n"},
+        {"perf_hdr", "#   perf_hdr: 1 turns off high dynamic range lighting (one less target and pass)\nperf_hdr=0\n"},
+        {"perf_lod", "#   perf_lod: 1 shortens object/terrain/tree load distances\nperf_lod=0\n"},
+        {"perf_actors", "#   perf_actors: 1 shortens the distance actors and items stay visible\nperf_actors=0\n"},
         {"snap_frames", "# snap_frames: debugging. A comma list of frame numbers whose picture is written to\n"
                         "#   screenshots/boot_<frame>.png, e.g. 20,60,120,300. Empty (default) writes none.\nsnap_frames=\n"},
         {"intro", "# intro: 1 starts at the main menu (the game's intro movie is skipped), 0 plays it. Kept in the INI\n"
@@ -433,7 +454,8 @@ void load_settings()
         {"aa", "# aa: antialiasing of the finished picture. The game's own Direct3D 9 settings have none, so its edges are\n"
                "#   hard. fxaa (default) smooths them with one cheap pass; fxaa+ adds a light unsharp mask to give back the\n"
                "#   detail the filter blurs; off leaves the picture untouched. Also in the in-game menu.\naa=fxaa\n"},
-        {"emc_mhz", "# emc_mhz: the memory (EMC) rate. 0 = the console's maximum (1600 MHz on Switch 1).\nemc_mhz=1600\n"},
+        {"emc_mhz", "# emc_mhz: the memory (EMC) rate. 0 (default) = the mode's stock maximum: 1331 MHz handheld,\n"
+                    "#   1600 docked. Raising it gives both the CPU and the GPU more bandwidth (test it: it also draws power).\nemc_mhz=0\n"},
     };
     std::string add;
     for (auto& d : kDefaults)
@@ -496,8 +518,26 @@ void load_settings()
     static const char* const kThreads =
         "bUseThreadedAI:General=1;bUseThreadedMorpher:General=1;bUseThreadedBlood:General=1;"
         "bUseThreadedParticleSystem:General=1;bUseThreadedTempEffects:General=1";
-    std::string ini = graphics == "low" ? kLow : graphics == "medium" ? kMedium : graphics == "high" ? kHigh
-                    : graphics == "ultra" ? kUltra : "";
+    // the PERF tab's reductions come BEFORE the preset: ini_lookup answers with the first matching override, so the
+    // first entry wins and these must precede the preset's own values for the same keys.
+    std::string perf_ini;
+    auto reduce = [&](bool on, const char* kv) {
+        if (on) perf_ini += std::string(perf_ini.empty() ? "" : ";") + kv;
+    };
+    reduce(perf_shadows, "bDrawShadows:Display=0;iActorShadowCountInt:Display=0;iActorShadowCountExt:Display=0");
+    reduce(perf_grass, "fGrassStartFadeDistance:Grass=0");
+    reduce(perf_decals, "iMaxDecalsPerFrame:Display=0");
+    reduce(perf_water, "bUseWaterRefractions:Water=0;bUseWaterReflections:Water=0;bUseWaterDepth:Water=0;"
+                       "bUseWaterDisplacements:Water=0;bUseWaterReflectionBlur:Water=0");
+    reduce(perf_hdr, "bDoHighDynamicRange:BlurShaderHDR=0");
+    reduce(perf_lod, "fBlockLoadDistance:TerrainManager=60000;fBlockLoadDistanceLow:TerrainManager=30000;"
+                     "fHighBlockLoadDistanceLow:TerrainManager=15000;fTreeLoadDistance:TerrainManager=15000;"
+                     "fSplitDistanceMult:TerrainManager=1.0");
+    reduce(perf_actors, "fLODFadeOutMultActors:LOD=2.5;fLODFadeOutMultItems:LOD=3.5");
+    std::string ini = perf_ini;
+    const std::string preset = graphics == "low" ? kLow : graphics == "medium" ? kMedium : graphics == "high" ? kHigh
+                            : graphics == "ultra" ? kUltra : "";
+    if (!preset.empty()) ini += std::string(ini.empty() ? "" : ";") + preset;
     if (threads) ini += std::string(ini.empty() ? "" : ";") + kThreads;
     // the intro movie: the game reads SIntroSequence when it starts and plays that .bik before the main menu; empty
     // means none. It is also the first thing that takes a few seconds (a DirectShow graph and a 3 s stall).
@@ -512,9 +552,10 @@ void load_settings()
     setenv("FNV_BARRIER", barriers.c_str(), 1);     // renderer_vk.cpp reads this (fine_barriers())
     setenv("FNV_LAYOUTS", layouts.c_str(), 1);       // renderer_vk.cpp reads this (optimal_layouts())
     setenv("FNV_CRASH_LOG", crash == "off" ? "0" : "1", 1);   // renderer_vk.cpp reads this (crash_log())
-    char m[224];
-    snprintf(m, sizeof m, "[switch] settings: show_fps=%d profile=%d graphics=%s threads=%d frames_ahead=%d barriers=%s layouts=%s crash_log=%s aa=%s intro=%d\n",
-             show_fps ? 1 : 0, profile ? 1 : 0, graphics.c_str(), threads ? 1 : 0, frames_ahead, barriers.c_str(), layouts.c_str(), crash.c_str(), aa.c_str(), skip_intro ? 1 : 0);
+    char m[320];
+    snprintf(m, sizeof m, "[switch] settings: show_fps=%d profile=%d graphics=%s threads=%d frames_ahead=%d barriers=%s layouts=%s crash_log=%s aa=%s intro=%d perf_log=%d reductions=%d%d%d%d%d%d%d\n",
+             show_fps ? 1 : 0, profile ? 1 : 0, graphics.c_str(), threads ? 1 : 0, frames_ahead, barriers.c_str(), layouts.c_str(), crash.c_str(), aa.c_str(), skip_intro ? 1 : 0, perf_log,
+             perf_shadows ? 1 : 0, perf_grass ? 1 : 0, perf_decals ? 1 : 0, perf_water ? 1 : 0, perf_hdr ? 1 : 0, perf_lod ? 1 : 0, perf_actors ? 1 : 0);
     fnv_host_log(m);
 #if defined(FNV_TSO_BUILD) && FNV_TSO_BUILD
     fnv_host_log("[switch] x86 store order: on (the game's stores are release stores)\n");
@@ -576,9 +617,23 @@ uint32_t set_clock(ClockUnit& u, PcvModuleId mod, uint32_t cap)
     s32 count = 0;
     PcvClockRatesListType type = PcvClockRatesListType_Invalid;
     uint32_t target = 0;
-    if (R_SUCCEEDED(clkrstGetPossibleClockRates(&u.s, rates, 32, &type, &count)) && count > 0)
+    bool listed = R_SUCCEEDED(clkrstGetPossibleClockRates(&u.s, rates, 32, &type, &count)) && count > 0;
+    if (listed)
         for (s32 i = 0; i < count; ++i)
             if ((!cap || rates[i] <= cap * 1000000u) && rates[i] > target) target = rates[i];
+    // A cap the console cannot match closely is worse than no cap: this unit has no settable 1331 MHz EMC, so asking
+    // for the stock memory rate selected the next rate down, 204 MHz, and the game crawled to a halt. If the best rate
+    // under the cap is less than half of it, take the highest rate there is (and say so).
+    if (listed && cap && target < cap / 2 * 1000000u)
+    {
+        uint32_t best = 0;
+        for (s32 i = 0; i < count; ++i) best = rates[i] > best ? rates[i] : best;
+        char m[160];
+        snprintf(m, sizeof m, "[switch] %s: no rate near %u MHz (best under it %u), using %u MHz\n", u.name, cap,
+                 target / 1000000u, best / 1000000u);
+        fnv_host_log(m);
+        target = best;
+    }
     if (!target) return 0;
     u.target = target;
     const Result r = clkrstSetClockRate(&u.s, target);
@@ -600,9 +655,13 @@ void raise_clocks()
     }
     const bool docked = appletGetOperationMode() == AppletOperationMode_Console;
     fnv_host_cpu_mhz = set_clock(g_clk[0], PcvModuleId_CpuBus, clock_cfg("cpu_mhz", 1020));
-    const uint32_t gpu_cap = clock_cfg("gpu_mhz", docked ? 768 : 384);
+    // 0 (and an absent key) is the mode's stock maximum, what Nintendo ships: 384 MHz GPU / 1331 MHz EMC handheld,
+    // 768 / 1600 docked. The console also offers a 921 MHz GPU boost, which is what an uncapped 0 used to select.
+    uint32_t gpu_cap = clock_cfg("gpu_mhz", docked ? 768 : 384);
+    if (!gpu_cap) gpu_cap = docked ? 768 : 384;
     fnv_host_gpu_mhz = set_clock(g_clk[1], PcvModuleId_GPU, gpu_cap);
-    const uint32_t emc_cap = clock_cfg("emc_mhz", 1600);
+    uint32_t emc_cap = clock_cfg("emc_mhz", docked ? 1600 : 1331);
+    if (!emc_cap) emc_cap = docked ? 1600 : 1331;
     fnv_host_emc_mhz = set_clock(g_clk[2], PcvModuleId_EMC, emc_cap);
 }
 
