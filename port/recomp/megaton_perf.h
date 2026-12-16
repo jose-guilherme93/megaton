@@ -69,6 +69,7 @@ struct PerfInterval
     uint64_t guest_heap_used_kb = 0, guest_heap_free_kb = 0, guest_heap_largest_kb = 0, guest_blocks = 0;
     uint64_t host_heap_mb = 0;
     uint32_t pcache_kb = 0;
+    int aa = 0;                 // antialiasing mode in the interval (0 off, 1 FXAA, 2 FXAA+sharpen)
 };
 void perf_log_interval(const PerfInterval& in);
 

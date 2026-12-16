@@ -260,7 +260,8 @@ void perf_log_interval(const PerfInterval& in)
     addf(o, ",\"guest_heap_kb\":{\"used\":%llu,\"free\":%llu,\"largest\":%llu,\"blocks\":%llu}",
          (unsigned long long)in.guest_heap_used_kb, (unsigned long long)in.guest_heap_free_kb,
          (unsigned long long)in.guest_heap_largest_kb, (unsigned long long)in.guest_blocks);
-    addf(o, ",\"host_heap_mb\":%llu,\"pcache_kb\":%u}\n", (unsigned long long)in.host_heap_mb, in.pcache_kb);
+    addf(o, ",\"host_heap_mb\":%llu,\"pcache_kb\":%u,\"aa\":%d}\n", (unsigned long long)in.host_heap_mb, in.pcache_kb,
+         in.aa);
     fputs(o.c_str(), g_out);
     fflush(g_out);
 

@@ -95,6 +95,19 @@ struct Perf { double idle = 0, acquire = 0, gpu = 0, gpu_busy = 0; double last_f
               uint32_t hist[kPerfHistBuckets] = {};   // frame time between presents, 1 ms buckets (megaton_perf.h)
               std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now(); } g_perf;
 double perf_now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+// Session-wide frame statistics for the stats overlay: they never reset with the 5 s [perf] window. The worst frame
+// since the first one, the average fps, a whole-session histogram for the 1% low, and the last 64 half-second slices
+// (the worst frame in each) for the stutter graph.
+struct SessionStats
+{
+    uint64_t frames = 0;
+    double ms_sum = 0, worst_ms = 0, t_first = 0;
+    uint32_t hist[kPerfHistBuckets] = {};
+    uint16_t spark[64] = {};
+    uint32_t spark_n = 0, spark_head = 0, spark_max = 0;
+    double slice_t = 0, slice_worst = 0;
+};
+SessionStats g_sess;
 double g_t_init = perf_now();                    // boot-relative times in the log
 std::mutex g_warn_mx;
 std::map<std::string, int> g_warned;
@@ -1354,34 +1367,77 @@ uint64_t g_pipe_evicted = 0;
 // pipeline cache and the shader cache keep their data). Their destruction is deferred until the frame's fence so a
 // pipeline referenced by a command buffer in flight is never destroyed under the GPU. The next use rebuilds it from
 // the pipeline cache. This is a safety valve against std::bad_alloc on long sessions, not part of normal play.
-const uint64_t kPipeHeapHighMb = 900, kPipeHeapLowMb = 850;
+//
+// It must be bounded and it must prove it works. Measured in River City (2026-12-16): the heap crossed 900 MB when
+// NVK allocated one more 64 MB device-memory block, and the first sweep evicted 829 pipelines for 1 MB - the memory
+// was not in the pipeline objects. The old loop then evicted on every new pipeline (the heap never fell), so every
+// draw rebuilt its pipeline: ~400 a second, 2 fps. Now a sweep keeps a floor, takes a quarter of the cache at most,
+// runs once every kPipeSweepGap frames, and after two sweeps that did not lower the heap it stops for the run: the
+// cache stays useful and the valve does not fight a consumer it cannot free. A separate hard cap keeps the map
+// bounded whatever the heap does.
+const uint64_t kPipeHeapHighMb = 900;
+const size_t kPipeCap = 4096;                   // hard bound on cached pipelines (LRU beyond it)
+const size_t kPipeFloor = 256;                  // a pressure sweep never goes below this
+const uint64_t kPipeSweepGap = 600;             // present frames between pressure sweeps
+const uint64_t kPipeSweepGainMb = 8;            // a sweep must lower the heap by this much to count as working
+uint64_t g_pipe_sweep_frame, g_pipe_sweep_heap;
+int g_pipe_sweep_futile;
+bool g_pipe_sweeps_off;
+
+// Evicts the least recently used pipeline (not `keep`); true if one was found.
+bool evict_one(const PipeKey& keep)
+{
+    auto victim = g_pipes_fast.end();
+    for (auto it = g_pipes_fast.begin(); it != g_pipes_fast.end(); ++it)
+    {
+        if (it->first == keep) continue;
+        if (victim == g_pipes_fast.end() || it->second.last_use < victim->second.last_use) victim = it;
+    }
+    if (victim == g_pipes_fast.end()) return false;
+    defer_pipeline(victim->second.pipe);
+    g_pipes_fast.erase(victim);
+    ++g_pipe_evicted;
+    g_pk_last_ok = false;
+    return true;
+}
+
 void evict_pipelines(const PipeKey& keep)
 {
-    if (fnv_host_heap_used_mb() < kPipeHeapHighMb) return;
-    const uint64_t before = fnv_host_heap_used_mb();
-    int evicted = 0;
-    while (g_pipes_fast.size() > 1)
+    // the hard bound: independent of the heap, so a session with more material variants than memory stays predictable
+    if (g_pipes_fast.size() >= kPipeCap)
     {
-        auto victim = g_pipes_fast.end();
-        for (auto it = g_pipes_fast.begin(); it != g_pipes_fast.end(); ++it)
+        const size_t target = kPipeCap * 3 / 4;
+        size_t n = 0;
+        while (g_pipes_fast.size() > target && evict_one(keep)) ++n;
+        rlog("[vk] pipeline cache full: evicted %zu (cap %zu, %zu cached, %llu evicted so far)\n", n, kPipeCap,
+             g_pipes_fast.size(), (unsigned long long)g_pipe_evicted);
+    }
+    if (g_pipe_sweeps_off) return;
+    const uint64_t heap = fnv_host_heap_used_mb();
+    if (heap < kPipeHeapHighMb) return;
+    const uint64_t use = g_present_count.load(std::memory_order_relaxed);
+    if (g_pipe_sweep_frame && use - g_pipe_sweep_frame < kPipeSweepGap) return;
+    // judge the previous sweep now: its pipelines were destroyed at the end of their frames
+    if (g_pipe_sweep_frame)
+    {
+        if (heap + kPipeSweepGainMb <= g_pipe_sweep_heap) g_pipe_sweep_futile = 0;
+        else if (++g_pipe_sweep_futile >= 2)
         {
-            if (it->first == keep) continue;
-            if (victim == g_pipes_fast.end() || it->second.last_use < victim->second.last_use) victim = it;
+            g_pipe_sweeps_off = true;
+            rlog("[vk] host heap pressure: pipeline eviction does not lower the heap (%llu -> %llu MB, %zu cached): "
+                 "the memory is elsewhere (device memory, thread stacks); stopping pipeline eviction for this run\n",
+                 (unsigned long long)g_pipe_sweep_heap, (unsigned long long)heap, g_pipes_fast.size());
+            return;
         }
-        if (victim == g_pipes_fast.end()) break;
-        defer_pipeline(victim->second.pipe);
-        g_pipes_fast.erase(victim);
-        ++evicted;
-        ++g_pipe_evicted;
-        if ((evicted & 7) == 0 && fnv_host_heap_used_mb() <= kPipeHeapLowMb) break;
     }
-    if (evicted)
-    {
-        g_pk_last_ok = false;
-        rlog("[vk] host heap pressure: evicted %d old pipelines (heap %llu -> %llu MB, %zu cached, %llu evicted so far)\n",
-             evicted, (unsigned long long)before, (unsigned long long)fnv_host_heap_used_mb(), g_pipes_fast.size(),
-             (unsigned long long)g_pipe_evicted);
-    }
+    g_pipe_sweep_frame = use ? use : 1;
+    g_pipe_sweep_heap = heap;
+    const size_t target = std::max(kPipeFloor, g_pipes_fast.size() * 3 / 4);
+    size_t n = 0;
+    while (g_pipes_fast.size() > target && evict_one(keep)) ++n;
+    if (n)
+        rlog("[vk] host heap pressure: evicted %zu old pipelines (heap %llu MB, %zu cached, %llu evicted so far)\n",
+             n, (unsigned long long)heap, g_pipes_fast.size(), (unsigned long long)g_pipe_evicted);
 }
 
 VkPipeline pipeline(VkShaderModule vsm, VkShaderModule psm, VLayout* L, VkPrimitiveTopology topo)
@@ -2450,15 +2506,18 @@ void menu_blit(VkImage sw)
     MegatonStats st;
     st.fps = (double)g_menu_fps;
     st.frame_ms = g_menu_fps ? 1000.0 / (double)g_menu_fps : 0.0;
-    // the worst frame of the last two seconds: the stutters the average hides
-    {
-        static double prev_t = 0, win_start = 0, worst = 0;
-        if (prev_t) { const double dt = (now - prev_t) * 1000.0; if (dt > worst) worst = dt; }
-        prev_t = now;
-        if (!win_start) win_start = now;
-        if (now - win_start > 2.0) { st.worst_ms = worst; worst = 0; win_start = now; }
-        else st.worst_ms = worst;
-    }
+    // the session's numbers: worst frame, average fps and 1% low, all since the first frame (g_sess)
+    st.worst_ms = g_sess.worst_ms;
+    st.avg_fps = g_sess.frames && now > g_sess.t_first ? (double)g_sess.frames / (now - g_sess.t_first) : 0.0;
+    PerfFrameStats sfs;
+    perf_frame_stats(g_sess.hist, g_sess.frames, now > g_sess.t_first ? now - g_sess.t_first : 0.0, &sfs);
+    st.low_1pct = sfs.p99_ms > 0 ? 1000.0 / sfs.p99_ms : 0.0;
+    static uint16_t spark[64];
+    const uint32_t sn = g_sess.spark_n;
+    for (uint32_t i = 0; i < sn; ++i) spark[i] = g_sess.spark[(g_sess.spark_head + 64 - sn + i) % 64];
+    st.spark = spark;
+    st.spark_n = (int)sn;
+    st.spark_max_ms = g_sess.spark_max;
     st.gpu_ms = g_perf.gpu_frames ? 1e3 * g_perf.gpu_busy / g_perf.gpu_frames : 0.0;
     st.draws = (uint32_t)(g_stats.draws - draws_mark);
     draws_mark = g_stats.draws;
@@ -2559,10 +2618,43 @@ void present()
             if (dt > g_perf.max_frame) g_perf.max_frame = dt;
             if (dt > 0.040) ++g_perf.slow40;
             if (dt > 0.060) ++g_perf.slow60;
-            int b = (int)(dt * 1000.0);
+            const double ms = dt * 1000.0;
+            int b = (int)ms;
             if (b < 0) b = 0;
             if (b >= kPerfHistBuckets) b = kPerfHistBuckets - 1;
             ++g_perf.hist[b];
+            // the session's own totals (the stats overlay): never reset, except by a load
+            ++g_sess.frames;
+            g_sess.ms_sum += ms;
+            if (!g_sess.t_first) g_sess.t_first = tp;
+            // A frame over a second is a load (the black screen of a door or a cell change), which every Bethesda
+            // game has: it is not a stutter, so it neither enters the histogram nor leaves the worst at that value.
+            // The worst restarts after it, and the graph gets a fresh slice.
+            const bool load = ms > 1000.0;
+            if (load)
+            {
+                g_sess.worst_ms = 0;
+                g_sess.slice_t = tp;
+                g_sess.slice_worst = 0;
+            }
+            else
+            {
+                if (ms > g_sess.worst_ms) g_sess.worst_ms = ms;
+                ++g_sess.hist[b];
+                if (!g_sess.slice_t) g_sess.slice_t = tp;
+                if (ms > g_sess.slice_worst) g_sess.slice_worst = ms;
+            }
+            if (tp - g_sess.slice_t >= 0.5)
+            {
+                g_sess.spark[g_sess.spark_head] = (uint16_t)(g_sess.slice_worst > 65535.0 ? 65535.0 : g_sess.slice_worst);
+                g_sess.spark_head = (g_sess.spark_head + 1) % 64;
+                if (g_sess.spark_n < 64) ++g_sess.spark_n;
+                g_sess.slice_t = tp;
+                g_sess.slice_worst = 0;
+                uint32_t mx = 0;
+                for (uint32_t i = 0; i < g_sess.spark_n; ++i) mx = std::max<uint32_t>(mx, g_sess.spark[i]);
+                g_sess.spark_max = mx;
+            }
         }
         g_perf.last_frame = tp;
     }
@@ -2700,10 +2792,12 @@ void present()
     uint64_t n = ++g_present_count;
     if (n == 1) rlog("[vk] first frame presented at %.1f s\n", perf_now() - g_t_init);
     if (n % 600 == 0 || n == 1)
-        rlog("[vk] frame %llu: %llu draws (%llu skipped), %llu passes, %llu copies; %llu pipelines, %llu shaders, %llu variants\n",
+        rlog("[vk] frame %llu: %llu draws (%llu skipped), %llu passes, %llu copies; %llu pipelines, %llu shaders, %llu variants; "
+             "%zu cached, %llu evicted\n",
              (unsigned long long)n, (unsigned long long)g_stats.draws, (unsigned long long)g_stats.skipped,
              (unsigned long long)g_stats.passes, (unsigned long long)g_stats.copies, (unsigned long long)g_stats.pipelines,
-             (unsigned long long)g_stats.shaders, (unsigned long long)g_stats.variants);
+             (unsigned long long)g_stats.shaders, (unsigned long long)g_stats.variants, g_pipes_fast.size(),
+             (unsigned long long)g_pipe_evicted);
     if (n % 600 == 0 || n == 1)
     {
         VkDeviceSize total = 0;
@@ -2792,6 +2886,7 @@ void present()
                 in.guest_blocks = gh.blocks_used;
                 in.host_heap_mb = fnv_host_heap_used_mb();
                 in.pcache_kb = g_pcache_kb.load(std::memory_order_relaxed);
+                in.aa = g_aa_mode.load(std::memory_order_relaxed);
                 perf_log_interval(in);
             }
             g_perf = Perf{};
