@@ -85,7 +85,10 @@ bool ci_known_missing(const std::string& s)
     return false;
 }
 
-std::string ci_resolve(const std::string& s)
+// The resolved path per requested path (see the cache in ci_resolve below).
+std::unordered_map<std::string, std::string> g_ci_resolved;
+
+std::string ci_resolve_uncached(const std::string& s)
 {
     struct stat st;
     if (s.empty() || !stat(s.c_str(), &st)) return s;
@@ -120,6 +123,30 @@ std::string ci_resolve(const std::string& s)
             if (hit != it->second.end()) cand = (out.empty() || out.back() == '/' ? out : out + "/") + hit->second;
         }
         out = cand;
+    }
+    return out;
+}
+
+// Resolved-path cache: the game asks for the same paths over and over (archive lookups, shader and texture probes,
+// save files) and a miss costs a stat per path component on the SD card (20-60 ms in all, measured). A write, remove,
+// rename or new folder through this layer bumps g_changes, which drops the cache, so a stale answer cannot outlive the
+// change. Bounded: cleared when it grows past 20k entries.
+std::string ci_resolve(const std::string& s)
+{
+    if (s.empty()) return s;
+    {
+        std::lock_guard<std::mutex> lk(g_ci_mx);
+        const uint64_t now = g_changes.load();
+        if (now != g_ci_changes) { g_ci_dirs.clear(); g_ci_resolved.clear(); g_ci_changes = now; }
+        auto it = g_ci_resolved.find(s);
+        if (it != g_ci_resolved.end()) return it->second;
+    }
+    const std::string out = ci_resolve_uncached(s);
+    std::lock_guard<std::mutex> lk(g_ci_mx);
+    if (g_changes.load() == g_ci_changes)          // nothing changed while resolving: the answer is still valid
+    {
+        if (g_ci_resolved.size() >= 20000) g_ci_resolved.clear();
+        g_ci_resolved.emplace(s, out);
     }
     return out;
 }
