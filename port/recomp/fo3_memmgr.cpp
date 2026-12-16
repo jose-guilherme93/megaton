@@ -441,9 +441,11 @@ void f_0086b930(FnvCpu& s_)
             // caches). Its blocks are foreign to Deallocate/Size here and go back to it.
             if (g_log_oom.fetch_add(1) < 16)
             {
-                char ln[128];
-                snprintf(ln, sizeof ln, "[memmgr] OUT OF MEMORY allocating %u bytes from %08x/%08x: falling back to the game's allocator\n",
-                         size, d1, d2);
+                char ln[160];
+                // the caller is always available (the return address the RCALL pushed), so the next storm names its site
+                // even without the detector; d1/d2 are its two-frame scan when mem_guard is on.
+                snprintf(ln, sizeof ln, "[memmgr] OUT OF MEMORY allocating %u bytes from %08x/%08x (caller %08x): falling back to the game's allocator\n",
+                         size, d1, d2, M32(esp));
                 fnv_host_log(ln);
                 log_stats("out of memory");
             }
