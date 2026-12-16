@@ -42,7 +42,8 @@ anywhere is the useful next contribution.
   downloaded to `sdmc:/switch/megaton/update/` and installed over the running title through NCM/NS (same SD
   storage, CNMT decrypted with the console keys via `spl`, no ticket needed for the homebrew NSP); then reboots.
   The old version's NCAs are removed after the new record is committed. The checker waits for `nifm` internet status
-  (6 s on boot, no wait on manual retry), reports offline explicitly, never logs while holding its UI mutex, and the
+  (6 s on boot, no wait on manual retry), logs offline explicitly but shows nothing in the launcher (a banner appears only for an available, installing or
+  installed update), never logs while holding its UI mutex, and the
   launcher retries once when opened after a failed boot check. Requires Wi-Fi and the NSP on the SD card.
 - PlayPorted (`playported.com/ports/3692-fallout-3/`) indexed the repo automatically (it crawls GitHub topics/releases);
   nobody submitted it. The listing can be claimed with GitHub login to fix its "Not playable yet" status.
@@ -123,7 +124,11 @@ consumer, not the textures.
 
 `host_window_switch.cpp` opens `clkrst` sessions for **CPU (PcvModuleId_CpuBus)**, **GPU (PcvModuleId_Gpu)** and
 **EMC (PcvModuleId_Emc)** and sets, by default, the handheld maxima from `megaton.ini`: `cpu_mhz=1020`,
-`gpu_mhz=0` (mode maximum: 384 handheld / 768 docked), `emc_mhz=1600` (the console offers 1331 on this unit).
+`gpu_mhz=0`, `emc_mhz=0`. **2026-12-16:** until this change, `0` meant "no cap" and `set_clock` selected the console's
+highest offered rate: **921 MHz GPU** (`[switch] GPU clock 307 -> 921 MHz` in every earlier log) and 1600 MHz EMC, not
+the documented 384/768 mode maximum. `0` now means the mode's stock maximum (GPU 384 handheld / 768 docked, EMC 1331 /
+1600); `megaton.ini` can still pin 921 or 1600 as the one-variable A/B for GPU headroom vs power, heat and what is left
+for the CPU.
 The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it measurably reduced frame rate.
 
 ## 6. Menu, overlays, telemetry, logs
@@ -135,6 +140,8 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
     Quit (double press).
   - **GRAPHICS:** Graphics preset (low/medium/high/ultra, next start), Frame limit (off/30/60, default 30), Antialiasing
     (off/FXAA/FXAA+sharp).
+  - **PERF:** extra reductions on top of the preset, applied at the next start (`perf_*` keys): Shadows off, Grass off,
+    Decals off, Water off, HDR off, Short LOD, Near actors. They are prepended to the INI overrides (the first match wins).
   - **TELEMETRY:** Stats overlay (master checkbox + expandable nested child toggles: FPS, Frame time, GPU time, Memory,
     Clocks, Shaders, Display), Take screenshot, Mark scene (a point in the structured perf log), Save telemetry.
   Child toggles live in `stats_fps` ... `stats_display`; stats collapse when `stats=0` and the overlay panel draws only
@@ -148,8 +155,9 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
   composited. MSAA was rejected: it means making every one of the game's render targets multisampled and resolving
   them, a rewrite of the attachment path plus a large bandwidth cost. `fxaa+` adds a 4-neighbour unsharp mask to give
   back the detail the filter blurs.
-- **Stats panel** (`stats=1`): each enabled field is one line, toggled from Telemetry > Stats overlay: fps, frame time,
-  **worst frame of the last 2 s**, GPU ms, draws, guest/process memory, resolution + preset, the three clocks, and
+- **Stats panel** (`stats=1`): each enabled field is one row, toggled from Telemetry > Stats overlay: fps, average fps,
+  **1% low**, frame time, **worst frame of the session** (never reset), a frame-time graph (the worst frame of each
+  0.5 s slice, the 30 fps budget dotted, yellow over 33 ms, red over 60), GPU ms, draws, guest/process memory, resolution + preset, the three clocks, and
   shader-cache state (`COMPILING SHADER`, `SHADERS n COMPILED / m PIPELINES`, `FIRST RUN` when the cache folder was empty
   at boot). Fields are controlled by `stats_fps`, `stats_frame`, `stats_gpu`, `stats_mem`, `stats_clocks`,
   `stats_shaders`, and `stats_display` (all default 1); with every field off the panel shows `STATS: NO FIELDS SELECTED`.
@@ -178,7 +186,7 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
 |---|---|---|
 | `show_fps` | 0 | the old 3×5 fps counter in the corner |
 | `profile` | 0 | 1 = per-function profiler every 10 s (costs a few percent) |
-| `perf_log` | 0 | structured `perf.jsonl` (`megaton_perf.cpp`): 1 every 5 s, 2 every 1 s; marks from the launcher split it into benchmark segments. Read by `tools/perf_report.py`, compared by `tools/perf_compare.py` |
+| `perf_log` | 1 | structured `perf.jsonl` (`megaton_perf.cpp`): 1 every 5 s (default), 2 every 1 s, 0 off; marks from the launcher split it into benchmark segments. Read by `tools/perf_report.py`, compared by `tools/perf_compare.py` |
 | `graphics` | medium | low/medium/high/ultra: INI overrides (shadows, LOD, decals, water, HDR). Do **not** change texture quality |
 | `frames_ahead` | 2 | frames the game may prepare ahead (2 smoother, 1 less latency) |
 | `threads` | 1 | the game's own threaded AI/particles/blood/morpher/temp effects |
@@ -348,8 +356,16 @@ Levers tried and rejected/failed:
 Remaining levers, in order of expected value:
 
 1. **Dead-flag elimination in the recompiler** (10–20 %): every lifted `ADD/SUB` computes ZF/SF/CF/OF/PF even when the
-   next instructions never read them. A conservative basic-block liveness pass in `tools/recomp.py` can replace the
-   macros with non-flag variants. High value, needs care and an A/B test.
+   next instructions never read them. **Implemented (2026-12-16):** `tools/flag_liveness.py` does a backward liveness
+   over each lifted function's control flow (fallthrough, labels, `goto`, flag-conditioned jumps, calls, returns; tail
+   jumps keep every flag; function entry is all-live) and rewrites `ADDF/SUBF/LOGICF` to the `_M` variants in
+   `port/runtime/fnv_lift_ops.h` with only the flags some later instruction can read. Conservative by design: lines
+   with two macros, `inc/dec` (CF saved and restored), and macros written conditionally inside an `if`/`while` of the
+   line (a shift by CL, a `rep` string op) are left or kept fully live. On the 64 shards of the current lift it rewrites
+   **415k macros**, about half of them needing no flag at all. It runs as `tools/recomp.py --flag-liveness` (opt-in
+   until the hardware A/B), and `tools/flag_liveness.py --selftest` covers the tricky cases. First hardware attempt
+   (2026-12-16) hung at boot inside the CRT (`0x00c0...`): the pass now skips the CRT range, like
+   `callee_saved_pass`, and bails out of any function with a jump it cannot follow. Not retested on hardware yet.
 2. **Native replacements for the hottest guest functions** (the FNV port's approach; `native_math.cpp` exists upstream):
    needs a profile run, then reimplement the top function(s) in C++ and compare with `FNV_NATIVE_CHECK`.
 3. **Graphics preset policy:** 60 in the open world is only plausible at low/medium; make that the documented default and
@@ -367,6 +383,8 @@ Remaining levers, in order of expected value:
 | `std::bad_alloc` in the wasteland | host heap at 896 MB with Mesa filling it | 992 MB, window 2176 MB |
 | `std::bad_alloc` on a long `graphics=high` session (2026-12-14) | 16 MB stacks for host-only threads, finished game-thread stacks never joined/freed, and unbounded `VkPipeline` objects in Mesa (~0.2-0.3 MB each) filled the 992 MB host heap | host threads sized 1-4 MB (`watch_boot`/`hang`/`stall`/audio 1 MB, mixer 2 MB, renderer 4 MB); completed thread stacks joined and freed by `watch_boot`; LRU pipeline eviction at 900/850 MB with deferred destruction; bad_alloc now logs host heap use |
 | Freeze/crash on death | guest heap exhausted by 6.5M tiny blocks with 32-byte headers, fragmented to "largest run 0 MB" | size-class slab allocator |
+| 3.8 s hitch when a load asks for files (`GetFileAttributesA`) | the case-insensitive path resolution ran a stat per path component on the SD card for every request, and the same paths are asked over and over | resolved-path cache (`pal_fs_std.cpp`), dropped whenever a write/remove/rename bumps the file-change counter |
+| 2–4 fps in River City, pipelines created without end | the host-heap eviction valve evicted pipelines on every creation: the heap had crossed 900 MB when NVK allocated one more 64 MB device-memory block, and the first sweep freed 1 MB for 829 pipelines. As the heap never fell, the cache was emptied every time and every draw rebuilt its pipeline (~400/s) | a sweep keeps a floor, takes at most a quarter, runs every 600 frames, and stops the valve after two sweeps that did not lower the heap; a hard cap of 4096 entries; cached/evicted counters in the `[vk]` frame line |
 | Crash walking a known area | slab blocks identified by 16-bit magic + tag; a foreign block matched | four-way consistency check |
 | RenderingInfo.txt `w+b` fails with EIO | unknown; the file is diagnostic only | open issue |
 | Menu Save telemetry / Screenshot / Quit froze the launcher | host callbacks called `megaton_status()`/host code while `megaton_input()` held a non-recursive `g_mx` mutex | changed `g_mx` to `std::recursive_mutex` (found in Eden dev-launcher smoke test, not yet hardware-tested) |
@@ -386,6 +404,17 @@ Slow archive reads, for reference (a 4.8 MB read of Textures.bsa is 61 ms: the c
 
 And one 7.8 s stall in the game's own code (`no platform call`) whose return addresses are now printed, to map with
 f3_decomp.
+
+## 12y. The pipeline storm (River City, 2026-12-16)
+
+A session on hardware went from 35–60 fps to 2 fps in River City and stayed there. `perf.jsonl` (perf_log=1) and
+`megaton.log` say: host heap 898 → 963 MB at the moment NVK's device memory went 448 → 512 MB (one 64 MB block), then
+37,313 lines of `[vk] host heap pressure: evicted 1 old pipelines (heap 962 -> 962 MB, 1 cached, ...)`. The first sweep
+evicted 829 pipelines for **1 MB**: the memory was not in the pipeline objects. Because the heap never fell below 900,
+every new pipeline evicted the previous one, so every draw missed and rebuilt (`pipelines` in the 5 s interval records
+went from 0–10 to ~2000, fps 2–4, and the main thread piled up in Present: 160 stalls over 250 ms, 61 s in total).
+The valve was written for a memory consumer that is not the one that filled the heap; it now proves a sweep works
+before continuing (see the table in section 11). Not yet tested on hardware.
 
 ## 12z. The death storm was a save from a modded install
 

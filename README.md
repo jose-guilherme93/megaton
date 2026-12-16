@@ -138,16 +138,35 @@ Tested on Switch 1 hardware:
 | --- | --- |
 | Boot and startup | ✅ main menu in ~23 s at 1280×720 (Vulkan/NVK, audio 48 kHz) |
 | Gameplay | ✅ new game, character creation, Vault 101, Capital Wasteland, quests, combat, dialogue |
-| Performance | ✅ **locked 30 fps (33 ms frames), default `fps_limit=30`**, `graphics=medium`; `high` also runs, at more CPU cost |
+| Performance | ✅ **locked 30 fps (33 ms frames), default `fps_limit=30`**, `graphics=medium` at stock clocks; `high`/`ultra` run at more CPU cost. Uncapped: ~35–60 fps depending on the area |
 | Saves | ✅ PC (1.7.0.3) and port saves; safe writes and `.bak` recovery |
-| Menu / updater | ✅ in-game launcher, self-update from GitHub releases with an update banner |
+| Menu / updater | ✅ in-game launcher (Game, Graphics, Perf, Telemetry tabs), self-update from GitHub releases |
 | Rendering | ✅ D3D9 → Vulkan via vkd3d-shader, textures, movies, FXAA |
 | Game data | ✅ all six retail archives plus DLC archives open and decode |
 | Not verified yet | every corner of the map and all DLC areas played end to end; crash-free completion is still being confirmed |
 
+### Where it runs today, region by region
+
+| Region / area | State | What to expect |
+| --- | --- | --- |
+| Main menu, launcher | ✅ playable | ~23 s to the menu |
+| Vault 101 (start, interiors) | ✅ playable | 30 fps locked, interiors reach 60 uncapped |
+| Capital Wasteland (open world) | ✅ playable | 30 locked at `medium`; ~47–50 at `low`; short hitches while a cell streams |
+| Megaton and its interiors | ✅ playable, heavy | the saloon with many NPCs runs ~25–30 fps |
+| Rivet City | ⚠️ heavy | low fps under load; a pipeline-cache bug once drove it to 2 fps (bounded in the 2026-12-16 builds, not yet confirmed by a full session) |
+| Downtown DC (Dupont, Farragut, Georgetown) | ⚠️ heavy | the most loaded exterior cells; watch `[perf]` and the pipeline counters |
+| Death / reload with a heavy save | ❌ known bug | can freeze: script processing during the death save/load creates millions of blocks and exhausts the guest heap (guarded clean exit after 60 s) |
+| Saves from a modded PC install | ⚠️ caution | they need the same `.esm`/`.esp` in `Data/`, or the game runs badly and can loop on death |
+| DLC areas (Anchorage, The Pitt, Broken Steel, Point Lookout, Zeta) | ❓ not verified | the archives open and decode; the areas were not played end to end |
+| Far corners of the map | ❓ not verified | |
+
 The 30 fps figure is the tuning target: the recompiled x86 runs on one Cortex-A57 at 1020 MHz and the GPU usually waits
-on the CPU, so the frame limiter keeps the frame time flat at 33 ms. Raising clocks to maximum buys 60 fps indoors and in
-light scenes but costs battery.
+on the CPU, so the frame limiter keeps the frame time flat at 33 ms. The default clocks are the console's stock ones
+(1020 MHz CPU, 384 MHz GPU, 1331 MHz memory handheld); raising them buys 60 fps indoors and in light scenes but costs
+battery, and the GPU can be pushed to 921 MHz in `megaton.ini` if a scene is GPU-bound.
+
+A development checkout can keep saves for every area in `savegames/` (not shipped): copy the matching `.fos` to
+`sdmc:/switch/megaton/docs/My Games/Fallout3/Saves/` to be dropped straight into that region instead of playing there.
 
 Known limits:
 
@@ -206,9 +225,12 @@ License: see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 ## Português — como jogar (passo a passo)
 
 **Estado: jogável a 30 fps travados.** O jogo roda no Nintendo Switch 1 como NSP homebrew, com os arquivos do seu
-Fallout 3 no cartão SD. A instalação nova já vem com `graphics=medium` e `fps_limit=30` por padrão; o menu do launcher
-permite mudar o preset e o limite. Pode haver engasgos curtos quando o SD carrega uma célula nova ou grava um save, e o
-mapa inteiro/DLCs ainda não foram testados de ponta a ponta.
+Fallout 3 no cartão SD. A instalação nova já vem com `graphics=medium`, `fps_limit=30` e os **clocks de fábrica**
+(1020 MHz CPU, 384 MHz GPU, 1331 MHz memória no portátil); o menu do launcher permite mudar o preset, o limite e reduzir
+efeitos na aba PERF. Pode haver engasgos curtos quando o SD carrega uma célula nova ou grava um save, e o mapa
+inteiro/DLCs ainda não foram testados de ponta a ponta. O estado por região está na tabela em inglês
+("Where it runs today, region by region"): Vault 101, Capital Wasteland e Megaton jogáveis; Rivet City e o centro de DC
+mais pesados; morte/recarregar com save pesado ainda pode travar; DLCs não verificados de ponta a ponta.
 
 ### O que você precisa
 
