@@ -20,6 +20,22 @@ inline int lift_parity(uint32_t r) { r &= 0xff; r ^= r >> 4; r ^= r >> 2; r ^= r
     int sh__ = (bits) - 1; s.zf = r__ == 0; s.sf = (int)((r__ >> sh__) & 1u); s.cf = a__ < b__; \
     s.of = (int)(((a__ ^ b__) & (a__ ^ r__)) >> sh__ & 1u); s.pf = lift_parity(r__); } while (0)
 
+// Dead-flag variants (tools/flag_liveness.py): the same result, but only the flags a later instruction can read are
+// written. M: zf 1, sf 2, cf 4, of 8, pf 16. The generated code passes a literal, so the compiler removes the rest.
+#define ADDF_M(a, b, r, bits, M) do { uint32_t m__ = lift_mask(bits), a__ = (a) & m__, b__ = (b) & m__; \
+    uint32_t r__ = (r) & m__; int sh__ = (bits) - 1; \
+    if ((M) & 1u) s.zf = r__ == 0; if ((M) & 2u) s.sf = (int)((r__ >> sh__) & 1u); \
+    if ((M) & 4u) s.cf = r__ < a__; if ((M) & 8u) s.of = (int)((~(a__ ^ b__) & (a__ ^ r__)) >> sh__ & 1u); \
+    if ((M) & 16u) s.pf = lift_parity(r__); } while (0)
+#define SUBF_M(a, b, r, bits, M) do { uint32_t m__ = lift_mask(bits), a__ = (a) & m__, b__ = (b) & m__; \
+    uint32_t r__ = (r) & m__; int sh__ = (bits) - 1; \
+    if ((M) & 1u) s.zf = r__ == 0; if ((M) & 2u) s.sf = (int)((r__ >> sh__) & 1u); \
+    if ((M) & 4u) s.cf = a__ < b__; if ((M) & 8u) s.of = (int)(((a__ ^ b__) & (a__ ^ r__)) >> sh__ & 1u); \
+    if ((M) & 16u) s.pf = lift_parity(r__); } while (0)
+#define LOGICF_M(r, bits, M) do { uint32_t m__ = lift_mask(bits), r__ = (uint32_t)(r) & m__; \
+    if ((M) & 1u) s.zf = r__ == 0; if ((M) & 2u) s.sf = (int)((r__ >> ((bits) - 1)) & 1u); \
+    if ((M) & 4u) s.cf = 0; if ((M) & 8u) s.of = 0; if ((M) & 16u) s.pf = lift_parity(r__); } while (0)
+
 // x87 compare: C3 C2 C0 = 000 (>), 001 (<), 100 (=), 111 (unordered)
 #define FCOM(a, b) do { double a__ = (a), b__ = (b); \
     if (a__ != a__ || b__ != b__) { s.c3 = s.c2 = s.c0 = 1; } \

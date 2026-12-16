@@ -335,7 +335,8 @@ class Recompiler(ls.Lifter):
     # ---- cache and output -----------------------------------------------------------------------------------------
     def cache_path(self):
         import hashlib
-        h = hashlib.sha1(Path(ls.__file__).read_bytes() + Path(__file__).read_bytes())
+        h = hashlib.sha1(Path(ls.__file__).read_bytes() + Path(__file__).read_bytes()
+                        + Path(__file__).with_name('flag_liveness.py').read_bytes())
         with open(self.exe, 'rb') as f:
             h.update(hashlib.sha256(f.read()).digest())
         return ROOT / 'out/cache' / ('recomp_%s.pickle' % h.hexdigest()[:16])
@@ -363,7 +364,8 @@ class Recompiler(ls.Lifter):
                 old.unlink()
             path.write_bytes(pickle.dumps(self.cache_new, protocol=pickle.HIGHEST_PROTOCOL))
 
-    def shards(self, n, x87_regs=True, iat=None, leaf_max=None, stack_slots=True, callee_saved=True, small_max=0):
+    def shards(self, n, x87_regs=True, iat=None, leaf_max=None, stack_slots=True, callee_saved=True, small_max=0,
+               flag_liveness=False):
         groups = [[] for _ in range(n)]
         for a in sorted(self.lifted):
             groups[zlib.crc32(struct.pack('<I', a)) % n].append(a)
@@ -376,6 +378,8 @@ class Recompiler(ls.Lifter):
             texts = stack_slots_pass(texts)
         if callee_saved:                             # ebx/esi/edi/ebp kept in host registers across calls
             texts = callee_saved_pass(texts)
+        if flag_liveness:                            # ADDF/SUBF/LOGICF with only the flags still read (Phase 1)
+            texts = flag_liveness_pass(texts)
         for a in NATIVE_FUNCS & set(texts):
             texts[a] = texts[a].replace('void f_%08x(FnvCpu& s_)' % a, 'void fo_%08x(FnvCpu& s_)' % a, 1)
         leaf_max = LEAF_MAX if leaf_max is None else leaf_max
@@ -467,6 +471,28 @@ def callee_saved_pass(texts):
         out[a] = RCALLI_SITE.sub(indirect, t2)
     print('callee-saved registers kept across %d direct and %d indirect calls (%.0f s)' % (n[0], n[1], time.time() - t0),
           flush=True)
+    return out
+
+
+def flag_liveness_pass(texts):
+    """tools/flag_liveness.py over every function (Phase 1, --flag-liveness): ADDF/SUBF/LOGICF keep only the flags a
+    later instruction can still read."""
+    import flag_liveness as fl
+    t0 = time.time()
+    out, nf, nm = {}, 0, 0
+    masks = {}
+    for a, t in texts.items():
+        new, f, n, m = fl.rewrite_text(t)
+        out[a] = new
+        if n:
+            nf += f
+            nm += n
+            for k, v in m.items():
+                masks[k] = masks.get(k, 0) + v
+    print('dead flags: %d macros in %d functions rewritten (%.0f s)' % (nm, nf, time.time() - t0), flush=True)
+    if nm:
+        top = sorted(masks.items(), key=lambda kv: -kv[1])[:8]
+        print('  masks: ' + ', '.join('%s %d' % (k, v) for k, v in top), flush=True)
     return out
 
 
@@ -600,6 +626,8 @@ def main():
     ap.add_argument('--no-stack-slots', action='store_true', help='frame slots stay in guest memory (tools/stack_slots.py off)')
     ap.add_argument('--no-inline-imports', action='store_true', help='every import call dispatches (INLINE_IMPORTS off)')
     ap.add_argument('--no-x87-regs', action='store_true', help='keep the x87 stack in memory everywhere (tools/x87_static.py off)')
+    ap.add_argument('--flag-liveness', action='store_true',
+                    help='dead-flag elimination (tools/flag_liveness.py): ADDF/SUBF/LOGICF keep only the flags still read')
     a = ap.parse_args()
     t0 = time.time()
     img = Image(a.exe)
@@ -622,7 +650,8 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     iat = {} if a.no_inline_imports else {va: n.split('!', 1)[1] for va, n in img.imports().items()}
     shards = rc.shards(a.shards, x87_regs=not a.no_x87_regs, iat=iat, leaf_max=a.leaf_max,
-                       stack_slots=not a.no_stack_slots, callee_saved=not a.no_callee_saved, small_max=a.small_max)
+                       stack_slots=not a.no_stack_slots, callee_saved=not a.no_callee_saved, small_max=a.small_max,
+                       flag_liveness=a.flag_liveness)
     names_out = {'recomp_%02d.cpp' % k for k in range(len(shards))}
     for old in OUT.glob('recomp_*.cpp'):
         if old.name not in names_out:
