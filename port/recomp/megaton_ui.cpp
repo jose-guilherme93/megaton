@@ -324,8 +324,8 @@ std::vector<uint32_t> g_px((size_t)kW * kH, kBg);
 std::vector<uint32_t> g_stats_px((size_t)kStatsW * kStatsMaxH, kBg);
 MegatonHost g_host{};
 
-enum Tab { kTabGame, kTabGraphics, kTabPerf, kTabTelemetry, kTabCount };
-const char* const kTabLabels[kTabCount] = {"GAME", "GRAPHICS", "PERF", "TELEMETRY"};
+enum Tab { kTabGame, kTabGraphics, kTabControls, kTabPerf, kTabTelemetry, kTabCount };
+const char* const kTabLabels[kTabCount] = {"GAME", "GRAPHICS", "CONTROLS", "PERF", "TELEMETRY"};
 // one selected row per tab (it used to be g_row[3] with three tabs: the fourth tab wrote over g_quit_armed next to it,
 // and every action reset the telemetry selection)
 int g_row[kTabCount] = {};
@@ -357,19 +357,29 @@ enum Item
     kMark,
     kSnapAB,
     kLogSize,
+    kBtnA,
+    kBtnB,
+    kBtnX,
+    kBtnY,
+    kGyro,
+    kGyroSens,
     kCount
 };
+Item g_remap = kCount;                      // the face-button row waiting for the user to press the new button
 const char* const kLabels[kCount] = {
     "RESUME GAME",    "UPDATE NSP",     "QUIT TO HOME MENU", "GRAPHICS PRESET", "FRAME LIMIT",    "ANTIALIASING",
     "SHADOWS",        "GRASS",          "DECALS",            "WATER",           "LOD DISTANCE",
     "ACTOR DISTANCE", "STATS OVERLAY",     "FPS",             "FRAME TIME",     "GPU TIME",
     "MEMORY",
     "CLOCKS",         "SHADERS",        "DISPLAY",           "TAKE SCREENSHOT", "SAVE TELEMETRY", "MARK SCENE",
-    "SNAP A/B (1 S)",  "LOG SIZE",
+    "SNAP A/B (1 S)",  "LOG SIZE",       "SWITCH A",          "SWITCH B",        "SWITCH X",
+    "SWITCH Y",        "GYRO AIM",       "GYRO SENSITIVITY",
 };
 
 static const Item kGameItems[] = {kResume, kUpdate, kQuit};
 static const Item kGraphicsItems[] = {kGraphics, kLimit, kAA};
+// what each Switch face button sends to the game, and the gyro aim
+static const Item kControlsItems[] = {kBtnA, kBtnB, kBtnX, kBtnY, kGyro, kGyroSens};
 // The performance reductions: each one is an extra INI override on top of the preset, applied at the next start.
 static const Item kPerfItems[] = {kPerfShadow, kPerfGrass, kPerfDecal, kPerfWater, kPerfLod, kPerfActors};
 static const Item kTelemetryClosed[] = {kStats, kScreenshot, kMark, kSnapAB, kTelemetry, kLogSize};
@@ -492,6 +502,11 @@ void visible_items(const Item** out, int* count)
         *out = kGraphicsItems;
         *count = (int)(sizeof kGraphicsItems / sizeof kGraphicsItems[0]);
     }
+    else if (g_tab == kTabControls)
+    {
+        *out = kControlsItems;
+        *count = (int)(sizeof kControlsItems / sizeof kControlsItems[0]);
+    }
     else if (g_tab == kTabPerf)
     {
         *out = kPerfItems;
@@ -518,6 +533,11 @@ Item current_item()
     if (row < 0) row = 0;
     if (row >= n) row = n - 1;
     return n > 0 ? items[row] : kResume;
+}
+
+const char* face_key(Item it)
+{
+    return it == kBtnA ? "btn_a" : it == kBtnB ? "btn_b" : it == kBtnX ? "btn_x" : "btn_y";
 }
 
 std::string value_of(Item item)
@@ -564,6 +584,18 @@ std::string value_of(Item item)
     {
         const std::string cur = setting("graphics").empty() ? "low" : setting("graphics");
         return upper(cur) + "  " + clock_text(megaton_clocks_for(cur.c_str()));
+    }
+    if (item >= kBtnA && item <= kBtnY)
+    {
+        if (g_remap == item) return "PRESS A/B/X/Y";
+        const std::string v = setting(face_key(item));
+        return v.empty() ? "?" : upper(v);
+    }
+    if (item == kGyro) return setting("gyro_aim") == "1" ? "ON" : "OFF";
+    if (item == kGyroSens)
+    {
+        const std::string v = setting("gyro_sensitivity");
+        return v.empty() ? "5" : v;
     }
     if (item == kLogSize)
     {
@@ -648,6 +680,31 @@ void change_item(int dir)
         set_setting("aa", next);
         status(!strcmp(next, "off") ? "antialiasing off" : !strcmp(next, "fxaa") ? "FXAA on" : "FXAA + sharpening on");
     }
+    else if (item >= kBtnA && item <= kBtnY)
+    {
+        const char* key = face_key(item);
+        const std::string cur = setting(key);
+        const char next = cur == "a" ? 'b' : cur == "b" ? 'x' : cur == "x" ? 'y' : 'a';
+        char v[2] = {next, 0};
+        set_setting(key, v);
+        status(std::string(kLabels[item]) + " sends " + upper(v));
+    }
+    else if (item == kGyro)
+    {
+        const bool on = setting("gyro_aim") == "1";
+        set_setting("gyro_aim", on ? "0" : "1");
+        status(on ? "gyro aim off" : "gyro aim on (sensitivity " + setting("gyro_sensitivity") + ")");
+    }
+    else if (item == kGyroSens)
+    {
+        int v = atoi(setting("gyro_sensitivity").c_str());
+        if (v < 1 || v > 10) v = 5;
+        v = v % 10 + 1;
+        char b[4];
+        snprintf(b, sizeof b, "%d", v);
+        set_setting("gyro_sensitivity", b);
+        status(std::string("gyro sensitivity: ") + b);
+    }
     else if (item == kPerfLod)
     {
         const int v = atoi(setting("perf_lod").c_str());
@@ -709,7 +766,18 @@ void do_action()
         case kStatsMem:
         case kStatsClocks:
         case kStatsShaders:
-        case kStatsDisplay: change_item(1); break;
+        case kStatsDisplay:
+        case kGyro:
+        case kGyroSens: change_item(1); break;
+        case kBtnA:
+        case kBtnB:
+        case kBtnX:
+        case kBtnY:
+            // A asks for the new button instead of cycling: clearer than guessing the value order
+            g_remap = item;
+            status(std::string("press the new button for ") + kLabels[item] + ": A, B, X or Y (PLUS cancels)");
+            g_dirty = true;
+            break;
         case kScreenshot:
             if (g_host.screenshot) g_host.screenshot();
             break;
@@ -995,6 +1063,20 @@ void draw_menu()
         snprintf(now, sizeof now, "NOW     %u/%u/%u MHZ", g_stats.cpu_mhz, g_stats.gpu_mhz, g_stats.emc_mhz);
         draw_text(px, W, H, 56, iy + 4, 2, kPhos, now);
         draw_text(px, W, H, 56, iy + 21, 1, kPhosFaint, "MAX = THE CONSOLE'S STOCK MAXIMUM FOR THE MODE");
+    }
+
+    // CONTROLS: how the mapper is used, at the bottom of the panel.
+    if (g_tab == kTabControls)
+    {
+        int iy = box_bottom - 60;
+        draw_text(px, W, H, 56, iy, 2, kPhos, "A: PRESS THE BUTTON TO ASSIGN");
+        iy += 20;
+        draw_text(px, W, H, 56, iy, 2, kPhosDim, "LEFT/RIGHT: CYCLE THE VALUE");
+        iy += 17;
+        draw_text(px, W, H, 56, iy, 2, kPhosDim, "SKYRIM-LIKE: SWITCH X = Y, SWITCH Y = X");
+        iy += 17;
+        draw_text(px, W, H, 56, iy, 1, kPhosFaint,
+                  "SWITCH X = Y MEANS: PRESSING X SENDS THE GAME'S Y BUTTON (JUMP)");
     }
 
     // status/console line: wrapped once, prompt marker, bright on the first line
@@ -1284,6 +1366,32 @@ void megaton_input(const MegatonPad& pad)
     }
     if (!g_open)
     {
+        prev = pad;
+        return;
+    }
+    if (g_remap != kCount)
+    {
+        // Waiting for the new button: A/B/X/Y assigns it, PLUS cancels; the menu does not navigate meanwhile.
+        const char* target = (pad.a && !prev.a) ? "a" : (pad.b && !prev.b) ? "b" : (pad.x && !prev.x) ? "x"
+                           : (pad.y && !prev.y) ? "y" : nullptr;
+        if (target)
+        {
+            const char* key = face_key(g_remap);
+            const std::string old = setting(key);
+            const char* other = nullptr;      // whoever sends the target now takes the old value (a swap)
+            for (Item it : {kBtnA, kBtnB, kBtnX, kBtnY})
+                if (it != g_remap && setting(face_key(it)) == target) other = face_key(it);
+            set_setting(key, target);
+            if (other) set_setting(other, old.c_str());
+            status(std::string(kLabels[g_remap]) + " now sends " + upper(target) +
+                   (other ? std::string(" (") + upper(other) + " takes " + upper(old) + ")" : ""));
+            g_remap = kCount;
+        }
+        else if (pad.plus && !prev.plus)
+        {
+            g_remap = kCount;
+            status("button mapping cancelled");
+        }
         prev = pad;
         return;
     }

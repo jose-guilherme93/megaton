@@ -48,7 +48,7 @@ struct MegatonHost
 
 struct MegatonPad
 {
-    bool up, down, left, right, a, b, plus, l, r;
+    bool up, down, left, right, a, b, x, y, plus, l, r;
 };
 
 struct MegatonStats

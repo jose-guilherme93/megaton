@@ -127,6 +127,12 @@ void open_audio()
 
 // ---- controller ------------------------------------------------------------------------------------------------------
 bool g_snap_ab_pending = false;              // armed by the menu's A/B tool, taken when it closes (the game runs again)
+// CONTROLS tab: what each face button sends (a/b/x/y), and gyro aim. apply_controls() (below) fills them.
+char g_face[4] = {'a', 'b', 'x', 'y'};
+bool g_gyro_on = false;
+int g_gyro_sens = 5;
+HidSixAxisSensorHandle g_six[4];
+bool g_six_started = false;
 
 // ---- the software keyboard for the game's text edit dialog -----------------------------------------------------------
 // Fallout 3 edits text with a keyboard: the player's name at the start of the game, and every rename through the same
@@ -183,7 +189,8 @@ void poll_pad()
     if (connected)
         mp = MegatonPad{(k & HidNpadButton_Up) != 0,    (k & HidNpadButton_Down) != 0, (k & HidNpadButton_Left) != 0,
                         (k & HidNpadButton_Right) != 0, (k & HidNpadButton_A) != 0,    (k & HidNpadButton_B) != 0,
-                        (k & HidNpadButton_Plus) != 0,  (k & HidNpadButton_L) != 0,    (k & HidNpadButton_R) != 0};
+                        (k & HidNpadButton_X) != 0,     (k & HidNpadButton_Y) != 0,    (k & HidNpadButton_Plus) != 0,
+                        (k & HidNpadButton_L) != 0,     (k & HidNpadButton_R) != 0};
     // The launcher freezes the game while it is open, with the game's own pause: a short START (Plus) press when it
     // opens and again when it closes. And B closes the launcher but is also the Pip-Boy button, so the closing press
     // must not reach the game: input stays neutral until the buttons are released (or 300 ms pass).
@@ -228,18 +235,51 @@ void poll_pad()
     if (k & HidNpadButton_StickR) b |= 0x0080;
     if (k & HidNpadButton_L) b |= 0x0100;
     if (k & HidNpadButton_R) b |= 0x0200;
-    if (k & HidNpadButton_A) b |= 0x1000;           // A -> XInput A
-    if (k & HidNpadButton_B) b |= 0x2000;           // B -> XInput B
-    if (k & HidNpadButton_X) b |= 0x4000;           // X -> XInput X
-    if (k & HidNpadButton_Y) b |= 0x8000;           // Y -> XInput Y
+    // Face buttons through the user's map (CONTROLS tab): each Switch button sends the chosen XInput one.
+    auto face = [](char v) -> uint16_t { return v == 'a' ? 0x1000 : v == 'b' ? 0x2000 : v == 'x' ? 0x4000 : 0x8000; };
+    if (k & HidNpadButton_A) b |= face(g_face[0]);
+    if (k & HidNpadButton_B) b |= face(g_face[1]);
+    if (k & HidNpadButton_X) b |= face(g_face[2]);
+    if (k & HidNpadButton_Y) b |= face(g_face[3]);
     // The game's text edit dialog (TextEditMenu): there Minus is the keyboard key, not XInput Back. The read needs
     // the game's image mapped; before the game starts (the launcher-only dev build) stage is 0 and nothing is read.
     const uint32_t menu = g_pal_boot.stage ? M32(0x01077404u) : 0;
     if (menu) b &= ~(uint16_t)0x0020;
     HidAnalogStickState l = padGetStickPos(&g_pad, 0), r = padGetStickPos(&g_pad, 1);
     auto c = [](s32 v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); };   // both: y points up
-    pal_gamepad_set(true, b, (k & HidNpadButton_ZL) ? 255 : 0, (k & HidNpadButton_ZR) ? 255 : 0, c(l.x), c(l.y), c(r.x),
-                    c(r.y));
+    // Gyro aim: only while aiming (ZL, the left trigger), where the game is in iron sights. The angular velocity
+    // adds to the right stick (the camera): dead zone against drift, the CONTROLS sensitivity (1-10) as the scale.
+    int16_t gyro_x = 0, gyro_y = 0;
+    if (g_gyro_on && g_six_started && (k & HidNpadButton_ZL))
+    {
+        HidSixAxisSensorState six{};
+        const u64 style = padGetStyleSet(&g_pad);
+        if (style & HidNpadStyleTag_NpadHandheld) hidGetSixAxisSensorStates(g_six[0], &six, 1);
+        else if (style & HidNpadStyleTag_NpadFullKey) hidGetSixAxisSensorStates(g_six[1], &six, 1);
+        else if (style & HidNpadStyleTag_NpadJoyDual)
+        {
+            const u64 attrib = padGetAttributes(&g_pad);
+            if (attrib & HidNpadAttribute_IsLeftConnected) hidGetSixAxisSensorStates(g_six[2], &six, 1);
+            else if (attrib & HidNpadAttribute_IsRightConnected) hidGetSixAxisSensorStates(g_six[3], &six, 1);
+        }
+        if (six.attributes & HidSixAxisSensorAttribute_IsConnected)
+        {
+            float yaw = six.angular_velocity.y, pitch = six.angular_velocity.x;
+            const float dz = 0.02f;                 // rad/s
+            if (yaw > -dz && yaw < dz) yaw = 0;
+            if (pitch > -dz && pitch < dz) pitch = 0;
+            const float scale = g_gyro_sens * 18000.0f;   // 3x the first version: it was too weak even at 10
+            const float gx = -yaw * scale, gy = pitch * scale;
+            gyro_x = (int16_t)(gx > 32767 ? 32767 : gx < -32768 ? -32768 : gx);
+            gyro_y = (int16_t)(gy > 32767 ? 32767 : gy < -32768 ? -32768 : gy);
+        }
+    }
+    auto add = [](int16_t base, int16_t extra) {
+        const int v = base + extra;
+        return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+    };
+    pal_gamepad_set(true, b, (k & HidNpadButton_ZL) ? 255 : 0, (k & HidNpadButton_ZR) ? 255 : 0, c(l.x), c(l.y),
+                    add(c(r.x), gyro_x), add(c(r.y), gyro_y));
 
     // Bring up the console's keyboard for the dialog, once per dialog. Minus opens it again (after a cancel).
     // Nothing is done while a delivery is still being typed.
@@ -258,6 +298,25 @@ void poll_pad()
 std::string g_game_dir;                             // the folder with Fallout3.exe (sdmc:/switch/megaton)
 std::string g_ini_path;
 std::map<std::string, std::string> g_settings;
+
+// CONTROLS tab: the face-button map and the gyro settings, cached for the 200 Hz pad poll.
+void apply_controls()
+{
+    auto face = [](const char* key, char dflt) {
+        const auto it = g_settings.find(key);
+        const char v = it != g_settings.end() && !it->second.empty() ? it->second[0] : dflt;
+        return v == 'a' || v == 'b' || v == 'x' || v == 'y' ? v : dflt;
+    };
+    g_face[0] = face("btn_a", 'a');
+    g_face[1] = face("btn_b", 'b');
+    g_face[2] = face("btn_x", 'x');
+    g_face[3] = face("btn_y", 'y');
+    const auto gy = g_settings.find("gyro_aim");
+    g_gyro_on = gy != g_settings.end() && gy->second == "1";
+    const auto gs = g_settings.find("gyro_sensitivity");
+    g_gyro_sens = gs != g_settings.end() ? atoi(gs->second.c_str()) : 5;
+    if (g_gyro_sens < 1 || g_gyro_sens > 10) g_gyro_sens = 5;
+}
 
 const char* settings_get(const char* key)
 {
@@ -308,6 +367,9 @@ void settings_set(const char* key, const char* value)
     }
     if (!strcmp(key, "fps_limit")) rvk_set_fps_limit(atoi(value));
     if (!strcmp(key, "aa")) rvk_set_aa(!strcmp(value, "off") ? 0 : !strcmp(value, "fxaa+") ? 2 : 1);
+    if (!strcmp(key, "btn_a") || !strcmp(key, "btn_b") || !strcmp(key, "btn_x") || !strcmp(key, "btn_y") ||
+        !strcmp(key, "gyro_aim") || !strcmp(key, "gyro_sensitivity"))
+        apply_controls();
 }
 
 std::string stamp()
@@ -464,7 +526,9 @@ void load_settings()
                   {"perf_lod", "2"}, {"perf_actors", "0"},
                   {"stats_fps", "1"}, {"stats_frame", "1"}, {"stats_gpu", "1"}, {"stats_mem", "1"},
                   {"stats_clocks", "1"}, {"stats_shaders", "1"}, {"stats_display", "1"},
-                  {"snap_frames", ""}, {"mem_trace", "0"}};
+                  {"snap_frames", ""}, {"mem_trace", "0"},
+                  {"btn_a", "a"}, {"btn_b", "b"}, {"btn_x", "x"}, {"btn_y", "y"},
+                  {"gyro_aim", "0"}, {"gyro_sensitivity", "5"}};
     bool stats = false;                              // the stats panel (frame time, GPU, heaps) over the game
     std::set<std::string> seen;                     // the options the file has
     if (FILE* f = fopen(path.c_str(), "r"))
@@ -548,6 +612,15 @@ void load_settings()
         {"stats_display", "# stats_display: 1 shows resolution and graphics preset in the stats overlay.\nstats_display=1\n"},
         {"mem_trace", "# mem_trace: debugging. 1 reports the busiest allocation sites in the periodic stats (one sample in\n"
                       "#   64), for tracking down a runaway allocator. Off by default.\nmem_trace=0\n"},
+        {"btn_a", "# Controls: what each Switch face button sends to the game (a, b, x or y). The Skyrim-like\n"
+                  "#   layout is x=y (jump) and y=x (reload). Also in the CONTROLS tab.\nbtn_a=a\n"},
+        {"btn_b", "btn_b=b\n"},
+        {"btn_x", "btn_x=x\n"},
+        {"btn_y", "btn_y=y\n"},
+        {"gyro_aim", "# gyro_aim: 1 moves the camera with the console's or controller's gyroscope while aiming\n"
+                     "#   (ZL held; added to the right stick), 0 turns it off. gyro_sensitivity is 1-10. Also in\n"
+                     "#   the CONTROLS tab.\ngyro_aim=0\n"},
+        {"gyro_sensitivity", "gyro_sensitivity=5\n"},
         {"perf_log", "# perf_log: structured performance log for tuning: 1 (default) writes perf.jsonl next to\n"
                      "#   megaton.log every 5 s (fps, frame-time percentiles, where the time went, memory), 2 every 1 s,\n"
                      "#   0 turns it off. Mark scene in the launcher splits it into benchmark segments;\n"
@@ -676,6 +749,7 @@ void load_settings()
                "sIntroMovie:General=;SIntroSequence:General=;bPreloadIntroSequence:General=0;SMainMenuMovieIntro:General=;"
                "fStaticScreenWaitTime:General=0.1";
     if (!ini.empty()) setenv("FNV_INI", ini.c_str(), 1);
+    apply_controls();                              // the CONTROLS tab's map and gyro settings
     setenv("FNV_FRAMES_AHEAD", std::to_string(frames_ahead).c_str(), 1);
     setenv("FNV_BARRIER", barriers.c_str(), 1);     // renderer_vk.cpp reads this (fine_barriers())
     setenv("FNV_LAYOUTS", layouts.c_str(), 1);       // renderer_vk.cpp reads this (optimal_layouts())
@@ -995,6 +1069,12 @@ bool host_window_open()
     fnv_host_log("[switch] window: clocks done\n");
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&g_pad);
+    // six-axis sensors for the gyro aim (CONTROLS tab): handheld, Pro Controller, detached Joy-Cons
+    g_six_started = R_SUCCEEDED(hidGetSixAxisSensorHandles(&g_six[0], 1, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld)) &&
+                    R_SUCCEEDED(hidGetSixAxisSensorHandles(&g_six[1], 1, HidNpadIdType_No1, HidNpadStyleTag_NpadFullKey)) &&
+                    R_SUCCEEDED(hidGetSixAxisSensorHandles(&g_six[2], 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual));
+    if (g_six_started)
+        for (int i = 0; i < 4; ++i) hidStartSixAxisSensor(g_six[i]);
     // closing from HOME (or the system shutting down) asks first instead of ending the process at once: the loop
     // below then lets a save that is being put in place finish, and flushes the log (pal_fs_quiesce)
     appletLockExit();
