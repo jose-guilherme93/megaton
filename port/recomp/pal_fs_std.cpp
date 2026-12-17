@@ -204,6 +204,12 @@ struct PalFile
     bool aw = false, abusy = false, afailed = false;
     std::vector<unsigned char> abuf;
     size_t aoff = 0;
+    int64_t logical = 0;                // the app's position, including bytes still buffered (tell does not drain)
+    // diagnostics of the async save writes (logged to megaton.log; no effect on the data path)
+    std::string diag_name;
+    int64_t diag_appended = 0, diag_worker = 0, diag_worker_seen = 0, diag_drained = 0, diag_wait_ms = 0;
+    int diag_waits = 0;
+    bool aw_waited = false;             // the "waited for the card" line was already logged
 };
 
 namespace {
@@ -241,9 +247,17 @@ std::mutex g_aw_mx;
 std::condition_variable g_aw_cv;
 std::vector<PalFile*> g_aw_files;
 bool g_aw_started = false, g_aw_ok = false;
-constexpr size_t kAwChunk = 256 * 1024;      // bytes per background write
+constexpr size_t kAwChunk = 1024 * 1024;     // bytes per background write (the card likes fewer, bigger writes)
 constexpr size_t kAwPending = 8u << 20;      // the game thread waits for the worker beyond this
 constexpr size_t kAwLimit = 64u << 20;       // bigger files are not buffered
+
+// The save diagnostics are written to the log on the Switch only (pal.h is not included elsewhere).
+void aw_log(const std::string& line)
+{
+#ifdef __SWITCH__
+    fnv_host_log((line + "\n").c_str());
+#endif
+}
 
 void aw_worker(void*)
 {
@@ -265,12 +279,17 @@ void aw_worker(void*)
             from = job->aoff;
             len = std::min(kAwChunk, job->abuf.size() - from);
         }
+        if (getenv("FSDBG")) fprintf(stderr, "worker: pos=%lld from=%zu len=%zu\n", (long long)ftello(job->f), from, len);
         const size_t w = fwrite(job->abuf.data() + from, 1, len, job->f);
         {
             std::lock_guard<std::mutex> lk(g_aw_mx);
             job->abusy = false;
-            if (w == len) job->aoff += len;
-            else job->afailed = true;
+            if (w == len) { job->aoff += len; job->diag_worker += (int64_t)len; }
+            else
+            {
+                if (getenv("FSDBG")) fprintf(stderr, "worker short: wrote=%zu len=%zu errno=%d\n", w, len, errno);
+                job->afailed = true;
+            }
             g_aw_cv.notify_all();
         }
     }
@@ -295,28 +314,63 @@ bool aw_path(const std::string& real)    // only the game's saves
     return real.find("/Saves/") != std::string::npos;
 }
 
-// Writes everything pending, in order, on the calling thread, then takes the file out of the async set. p->mx is
-// held by the caller (or the file is closing).
-void aw_drain(PalFile* p)
+// Writes everything pending, in order, on the calling thread. p->mx is held by the caller. finish=false (a seek,
+// read or flush) keeps the file in the async set: one drain must not end the async mode for the rest of the save.
+void aw_drain(PalFile* p, const char* why, bool finish)
 {
-    std::unique_lock<std::mutex> lk(g_aw_mx);
-    g_aw_cv.wait(lk, [&] { return !p->abusy; });
-    p->abusy = true;                         // the worker leaves it alone while we write
-    while (p->aoff < p->abuf.size())
+    std::string waited;
+    int64_t wrote = 0, ms = 0;
     {
-        const size_t from = p->aoff, len = p->abuf.size() - from;
-        lk.unlock();
-        const size_t w = fwrite(p->abuf.data() + from, 1, len, p->f);
-        lk.lock();
-        p->aoff += w;
-        if (w != len) { p->afailed = true; break; }
+        std::unique_lock<std::mutex> lk(g_aw_mx);
+        g_aw_cv.wait(lk, [&] { return !p->abusy; });
+        p->abusy = true;                     // the worker leaves it alone while we write
+        const size_t pending = p->abuf.size() - p->aoff;
+        const auto t0 = std::chrono::steady_clock::now();
+        while (p->aoff < p->abuf.size())
+        {
+            const size_t from = p->aoff, len = p->abuf.size() - from;
+            lk.unlock();
+            const size_t w = fwrite(p->abuf.data() + from, 1, len, p->f);
+            lk.lock();
+            p->aoff += w;
+            wrote += (int64_t)w;
+            if (w != len)
+            {
+                if (getenv("FSDBG")) fprintf(stderr, "drain short: wrote=%zu len=%zu errno=%d\n", w, len, errno);
+                p->afailed = true;
+                break;
+            }
+        }
+        ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        fflush(p->f);                       // the stdio write buffer too: a following read or ftello must see it
+        p->diag_drained += wrote;
+        p->diag_worker_seen = p->diag_worker;
+        if (p->aoff >= p->abuf.size()) { p->abuf.clear(); p->aoff = 0; }
+        if (pending && !p->aw_waited)
+        {
+            p->aw_waited = true;
+            char m[240];
+            snprintf(m, sizeof m, "[fs] save write waited for the card (%s, %u KB): %s", why,
+                     (unsigned)(pending >> 10), p->diag_name.c_str());
+            waited = m;
+        }
+        p->abusy = false;
+        if (finish || p->afailed)            // close, or an error: back to plain writes for this file
+        {
+            p->aw = false;
+            for (size_t i = 0; i < g_aw_files.size(); ++i)
+                if (g_aw_files[i] == p) { g_aw_files.erase(g_aw_files.begin() + i); break; }
+        }
+        g_aw_cv.notify_all();
     }
-    if (p->aoff >= p->abuf.size()) { p->abuf.clear(); p->aoff = 0; }
-    p->abusy = false;
-    p->aw = false;
-    for (size_t i = 0; i < g_aw_files.size(); ++i)
-        if (g_aw_files[i] == p) { g_aw_files.erase(g_aw_files.begin() + i); break; }
-    g_aw_cv.notify_all();
+    if (!waited.empty()) aw_log(waited);      // outside the lock: a log write is card I/O
+    if (wrote || ms >= 250)
+    {
+        char m[240];
+        snprintf(m, sizeof m, "[fs] save drain: %lld KB written on the game thread in %lld ms: %s",
+                 (long long)(wrote >> 10), (long long)ms, p->diag_name.c_str());
+        aw_log(m);
+    }
 }
 } // namespace
 
@@ -351,11 +405,24 @@ PalFile* pal_fs_open(const char* path, const char* mode)
     PalFile* pf = new (std::nothrow) PalFile;
     if (!pf) { fclose(f); return nullptr; }
     pf->f = f;
-    if (mode[0] == 'w' && aw_path(real) && aw_start())
+    if (aw_path(real)) pf->diag_name = real;
+    // Any writable save handle qualifies: the save data is written through an "r+b" one, not the "w+b" handles.
+    const bool writable = mode[0] == 'w' || strchr(mode, '+') != nullptr;
+    if (writable && aw_path(real) && aw_start())
     {
+        // Unbuffered stdio: the worker and the game thread share the FILE, and a stdio write buffer would hide
+        // bytes from ftello and from the other side. Our own abuf is the buffer.
+        setvbuf(f, nullptr, _IONBF, 0);
         std::lock_guard<std::mutex> lk(g_aw_mx);
         pf->aw = true;
+        pf->logical = (int64_t)ftello(f);
         g_aw_files.push_back(pf);
+    }
+    if (aw_path(real))
+    {
+        char m[320];
+        snprintf(m, sizeof m, "[fs] save open mode %s async %s: %s", mode, pf->aw ? "on" : "off", real.c_str());
+        aw_log(m);
     }
     if (!strcmp(mode, "rb") && bsa_name(real) && readahead_bytes() >= 4096)
     {
@@ -371,7 +438,9 @@ PalFile* pal_fs_open(const char* path, const char* mode)
 size_t pal_fs_read(void* buf, size_t n, PalFile* p)
 {
     std::lock_guard<std::mutex> lk(p->mx);
-    if (p->aw) aw_drain(p);                 // a read sees what was written before it
+    // A read sees what was written before it, and ends the async mode for this handle: stdio reads ahead,
+    // and a later write at the app's position would then land in the wrong place.
+    if (p->aw) aw_drain(p, "read", true);
     if (!p->cacheable) return fread(buf, 1, n, p->f);
     if (n == 0 || p->pos < 0 || p->pos >= p->size) return 0;
     unsigned char* out = (unsigned char*)buf;
@@ -418,27 +487,62 @@ size_t pal_fs_write(const void* buf, size_t n, PalFile* p)
     if (p->aw)
     {
         bool appended = false;
+        int64_t waited = 0;
+        size_t left = 0;
         {
             std::unique_lock<std::mutex> al(g_aw_mx);
             try
             {
                 p->abuf.insert(p->abuf.end(), (const unsigned char*)buf, (const unsigned char*)buf + n);
                 appended = true;
+                p->logical += (int64_t)n;
+                p->diag_appended += (int64_t)n;
             }
             catch (const std::bad_alloc&) {}
             if (appended && p->abuf.size() <= kAwLimit)
             {
                 g_aw_cv.notify_all();
                 // backpressure: do not eat the heap faster than the card takes it
+                const auto t0 = std::chrono::steady_clock::now();
                 while (!p->afailed && p->abuf.size() - p->aoff > kAwPending)
                     g_aw_cv.wait_for(al, std::chrono::milliseconds(20));
-                if (!p->afailed) return n;
+                waited = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+                left = p->abuf.size() - p->aoff;
+                if (waited >= 100) { p->diag_wait_ms += waited; ++p->diag_waits; }
+                if (!p->afailed)
+                {
+                    const int64_t on_card = p->diag_worker;
+                    al.unlock();
+                    if (waited >= 250)
+                    {
+                        char m[240];
+                        snprintf(m, sizeof m, "[fs] async wait %lld ms with %u KB pending (%lld KB on the card): %s",
+                                 (long long)waited, (unsigned)(left >> 10), (long long)(on_card >> 10),
+                                 p->diag_name.c_str());
+                        aw_log(m);
+                    }
+                    return n;
+                }
             }
         }
-        aw_drain(p);                        // in order; includes this chunk when it was appended
+        aw_drain(p, "write", false);        // in order; includes this chunk when it was appended
         if (appended) return n;
     }
-    if (!p->cacheable) return fwrite(buf, 1, n, p->f);
+    if (!p->cacheable)
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        const size_t got = fwrite(buf, 1, n, p->f);
+        if (p->aw) p->logical += (int64_t)got;
+        const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        if (ms >= 250)
+        {
+            char m[240];
+            snprintf(m, sizeof m, "[fs] direct write %lld ms for %u KB (async off): %s", (long long)ms,
+                     (unsigned)(n >> 10), p->diag_name.empty() ? "?" : p->diag_name.c_str());
+            aw_log(m);
+        }
+        return got;
+    }
     if (fseeko(p->f, (off_t)p->pos, SEEK_SET) != 0) return 0;
     const size_t got = fwrite(buf, 1, n, p->f);
     p->pos += (int64_t)got;
@@ -450,8 +554,13 @@ size_t pal_fs_write(const void* buf, size_t n, PalFile* p)
 int pal_fs_seek(PalFile* p, int64_t off, int whence)
 {
     std::lock_guard<std::mutex> lk(p->mx);
-    if (p->aw) aw_drain(p);                 // a seek needs the data on the card first (order)
-    if (!p->cacheable) return fseeko(p->f, off, whence);
+    if (p->aw) aw_drain(p, "seek", false);  // a seek needs the data on the card first (order)
+    if (!p->cacheable)
+    {
+        const int r = fseeko(p->f, off, whence);
+        if (p->aw && r == 0) p->logical = (int64_t)ftello(p->f);
+        return r;
+    }
     const int64_t base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? p->pos : p->size;
     const int64_t np = base + off;
     if (np < 0) return -1;
@@ -461,20 +570,29 @@ int pal_fs_seek(PalFile* p, int64_t off, int whence)
 int64_t pal_fs_tell(PalFile* p)
 {
     std::lock_guard<std::mutex> lk(p->mx);
-    if (p->aw) aw_drain(p);                 // ftello would not see the buffered bytes
+    if (p->aw) return p->logical;           // ftello would not see the buffered bytes; no need to drain for it
     return p->cacheable ? p->pos : (int64_t)ftello(p->f);
 }
 void pal_fs_flush(PalFile* p)
 {
     std::lock_guard<std::mutex> lk(p->mx);
-    if (p->aw) aw_drain(p);
+    if (p->aw) aw_drain(p, "flush", false);
     fflush(p->f);
 }
 void pal_fs_close(PalFile* p)
 {
-    if (p->aw) aw_drain(p);                 // everything on the card before the game renames/reopens it
+    if (p->aw) aw_drain(p, "close", true);  // everything on the card before the game renames/reopens it
     fflush(p->f);
     fclose(p->f);
+    if (!p->diag_name.empty())
+    {
+        char m[300];
+        snprintf(m, sizeof m,
+                 "[fs] save close: %lld KB given, %lld KB by the worker, %lld KB drained, %d waits %lld ms: %s",
+                 (long long)(p->diag_appended >> 10), (long long)(p->diag_worker_seen >> 10),
+                 (long long)(p->diag_drained >> 10), p->diag_waits, (long long)p->diag_wait_ms, p->diag_name.c_str());
+        aw_log(m);
+    }
     delete p;
 }
 bool pal_fs_stat(const char* path, PalStat* st)
