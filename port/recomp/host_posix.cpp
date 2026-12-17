@@ -1553,13 +1553,22 @@ extern "C" {
 alignas(16) u8 __nx_exception_stack[0x10000];
 u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
 u32 __nx_exception_ignoredebug = 1;
+extern void _start();
 void __libnx_exception_handler(ThreadExceptionDump* ctx)
 {
     const char* what = ctx->error_desc == ThreadExceptionDesc_InstructionAbort ? "instruction abort"
                        : ctx->error_desc == ThreadExceptionDesc_MisalignedPC ? "misaligned pc"
                        : ctx->error_desc == ThreadExceptionDesc_BadSVC ? "bad svc"
                        : "data abort";
-    logf("[switch] %s (desc %#x) pc %p lr %p\n", what, ctx->error_desc, (void*)ctx->pc.x, (void*)ctx->lr.x);
+    // _start is the first byte of the image, so its runtime address is the module's load base: pc and lr
+    // minus it are the addresses in port/switch/fo3/build/fo3.map.
+    const uintptr_t base = (uintptr_t)&_start;
+    logf("[switch] %s (desc %#x) pc %p (+0x%lx) lr %p (+0x%lx) sp %p far %p esr %#x\n", what, ctx->error_desc,
+         (void*)ctx->pc.x, (unsigned long)(ctx->pc.x - base), (void*)ctx->lr.x, (unsigned long)(ctx->lr.x - base),
+         (void*)ctx->sp.x, (void*)ctx->far.x, ctx->esr);
+    logf("[switch] registers:");
+    for (int i = 0; i < 29; ++i) logf(" x%d=%llx", i, (unsigned long long)ctx->cpu_gprs[i].x);
+    logf(" fp=%llx pstate=%#x\n", (unsigned long long)ctx->fp.x, ctx->pstate);
     report_fault(what, (uintptr_t)ctx->far.x);
     if (g_log) fclose(g_log);
     _exit(3);
@@ -1611,6 +1620,72 @@ extern "C" void __libnx_initheap(void)
 }
 #endif
 
+// The log of the previous run is kept: megaton.log is moved to logs/session-<time>.log (the hang dump too, as
+// -hang.log). The folder keeps log_max_files sessions (default 3) and at most log_max_mb (default 40 MB) in total;
+// the oldest are deleted first and the newest archive is always kept. Returns the archived file, "" when there was
+// nothing to keep.
+static std::string host_log_archive(const std::string& dir)
+{
+    const std::string logs = dir + "/logs";
+    pal_fs_mkdir(logs.c_str());
+    PalStat st;
+    const std::string cur = dir + "/megaton.log";
+    if (!pal_fs_stat(cur.c_str(), &st) || st.dir || !st.size) return "";
+    time_t when = (time_t)st.mtime;
+    struct tm tv {};
+    localtime_r(&when, &tv);
+    char base[64], path[96];
+    snprintf(base, sizeof base, "/session-%04d%02d%02d-%02d%02d%02d", tv.tm_year + 1900, tv.tm_mon + 1, tv.tm_mday,
+             tv.tm_hour, tv.tm_min, tv.tm_sec);
+    std::string dst = logs + base + ".log";
+    for (int n = 2; pal_fs_stat(dst.c_str(), &st); ++n)
+    {
+        snprintf(path, sizeof path, "%s-%d.log", base, n);
+        dst = logs + path;
+    }
+    if (!pal_fs_rename(cur.c_str(), dst.c_str())) return "";
+    // the hang dump of the same run, if any
+    std::string hang = dir + "/megaton_hang.log";
+    if (pal_fs_stat(hang.c_str(), &st) && !st.dir && st.size)
+        pal_fs_rename(hang.c_str(), (logs + base + "-hang.log").c_str());
+    // prune the oldest (the names sort by time) while there are too many or they are too big; the newest stays
+    uint32_t cap_mb = 40, max_files = 3;
+    if (FILE* f = fopen((dir + "/megaton.ini").c_str(), "r"))
+    {
+        char line[160];
+        uint32_t v;
+        while (fgets(line, sizeof line, f))
+        {
+            if (sscanf(line, " log_max_mb = %u", &v) == 1) { cap_mb = v; continue; }
+            if (sscanf(line, " log_max_files = %u", &v) == 1) max_files = v;
+        }
+        fclose(f);
+    }
+    if (cap_mb < 1) cap_mb = 1;
+    if (cap_mb > 512) cap_mb = 512;
+    if (max_files < 1) max_files = 1;
+    if (max_files > 32) max_files = 32;
+    std::vector<std::string> names;
+    if (pal_fs_list(logs.c_str(), names))
+    {
+        std::sort(names.begin(), names.end());
+        std::vector<std::pair<std::string, uint64_t>> files;
+        uint64_t total = 0;
+        for (const std::string& n : names)
+            if (pal_fs_stat((logs + "/" + n).c_str(), &st) && !st.dir) { files.push_back({n, st.size}); total += st.size; }
+        const uint64_t cap = (uint64_t)cap_mb << 20;
+        size_t kept = files.size();
+        for (size_t i = 0; i + 1 < files.size(); ++i)
+        {
+            if (kept <= max_files && total <= cap) break;
+            pal_fs_remove((logs + "/" + files[i].first).c_str());
+            total -= files[i].second;
+            --kept;
+        }
+    }
+    return dst;
+}
+
 int main(int argc, char** argv)
 {
     const char* exe = nullptr;
@@ -1649,12 +1724,14 @@ int main(int argc, char** argv)
     logf("[pgo] training build: profile counters to /src/local/pgo\n");
 #endif
     g_log_path = here + "/megaton.log";
+    const std::string kept_log = host_log_archive(here);
     g_log = fopen(g_log_path.c_str(), "w");
     if (g_log) setvbuf(g_log, nullptr, _IOFBF, 1 << 16);
     g_prof_path = here + "/fnv_prof.txt";
     g_hang_path = here + "/megaton_hang.log";
     remove(g_hang_path.c_str());                     // only this run's hangs
     logf("[megaton] Fallout 3 for Switch 1 (built %s %s); folder %s\n", __DATE__, __TIME__, here.c_str());
+    if (!kept_log.empty()) logf("[megaton] previous log kept as %s\n", kept_log.c_str());
     std::set_terminate([] {                          // an uncaught C++ exception: its message first
         const char* m = "unknown";
         try { if (auto e = std::current_exception()) std::rethrow_exception(e); }

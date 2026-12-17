@@ -7,7 +7,7 @@ application (NSP), with Direct3D 9 translated to Vulkan (Mesa NVK) and the game'
 
 > **Status: playable at a locked 30 fps.** Boot, main menu, character creation, Vault 101, the Capital Wasteland, quests,
 > combat, dialogue, death/reload, PC and port saves all work on hardware. The port is tuned for **30 fps (33 ms frames)**
-> at stock clocks; the fresh-install default is `graphics=medium` with `fps_limit=30`. Short hitches can still happen
+> at stock clocks; the fresh-install default is `graphics=low` with `fps_limit=30`. Short hitches can still happen
 > while the SD card streams a new cell or writes a save, and the far corners of the map and the DLC areas are not yet
 > verified end to end.
 
@@ -70,7 +70,8 @@ of Fallout 3 GOTY (PC 1.7.0.3, patched with the Fallout Anniversary Patcher) on 
 
    - **GAME** — **Resume game**, **Update NSP**, **Quit to home menu** (press **A** twice to confirm).
    - **GRAPHICS** — **Graphics preset**, **Frame limit**, **Antialiasing**.
-   - **TELEMETRY** — **Stats overlay**, **Take screenshot**, **Save telemetry**.
+   - **TELEMETRY** — **Stats overlay**, **Take screenshot**, **Save telemetry**, **Log size** (the running log and
+     the archived sessions; past logs are kept in `logs/`, 3 sessions and 40 MB by default).
    - **Update NSP** — checks the latest GitHub release at boot. When a newer release exists, a banner appears at the top
      of the launcher; select **Update NSP** and press **A** to download `fo3.nsp`, install it over the current title and
      restart. With no update it shows **UP TO DATE**; **A** re-checks on demand. This needs the console connected to
@@ -81,8 +82,9 @@ of Fallout 3 GOTY (PC 1.7.0.3, patched with the Fallout Anniversary Patcher) on 
      field on or off independently. The overlay appears in the top-left corner while playing.
    - **Frame limit** — off / **30** / 60. **30 is the default and recommended setting** for a flat 30 fps.
    - **Antialiasing** — off / FXAA / FXAA + sharpening.
-   - **Graphics preset** — low / medium / **high** / ultra. Applies at the next start. Default is **medium** (best
-     balance for 30 fps); **high** and **ultra** also run but do more CPU work.
+   - **Graphics preset** — **low** / medium / high / ultra. Applies at the next start. Default is **low** (the frame
+     rate holds there); **medium**, **high** and **ultra** look better but do more CPU work. The preset also sets the clocks:
+     low/medium stock, high/ultra GPU/EMC boost (the CPU always stays at 1020 MHz).
    - **Take screenshot**, **Save telemetry**, **Quit to home menu**.
    - The launcher borrows a Pip-Boy/CRT look: rounded green bezel with corner screws, glass border, scanlines, a light
      phosphor grille and vignette. The retired **Skip intro** switch is no longer in the menu (the legacy `intro` key is
@@ -141,7 +143,7 @@ Tested on Switch 1 hardware:
 | --- | --- |
 | Boot and startup | ✅ main menu in ~23 s at 1280×720 (Vulkan/NVK, audio 48 kHz) |
 | Gameplay | ✅ new game, character creation, Vault 101, Capital Wasteland, quests, combat, dialogue |
-| Performance | ✅ **locked 30 fps (33 ms frames), default `fps_limit=30`**, `graphics=medium` at stock clocks; `high`/`ultra` run at more CPU cost. Uncapped: ~35–60 fps depending on the area |
+| Performance | ✅ **locked 30 fps (33 ms frames), default `fps_limit=30`**, `graphics=low` at stock clocks; `medium`/`high`/`ultra` run at more CPU cost. Uncapped: ~35–60 fps depending on the area |
 | Saves | ✅ PC (1.7.0.3) and port saves; safe writes and `.bak` recovery |
 | Menu / updater | ✅ in-game launcher (Game, Graphics, Perf, Telemetry tabs), self-update from GitHub releases |
 | Rendering | ✅ D3D9 → Vulkan via vkd3d-shader, textures, movies, FXAA |
@@ -228,7 +230,7 @@ License: see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 ## Português — como jogar (passo a passo)
 
 **Estado: jogável a 30 fps travados.** O jogo roda no Nintendo Switch 1 como NSP homebrew, com os arquivos do seu
-Fallout 3 no cartão SD. A instalação nova já vem com `graphics=medium`, `fps_limit=30` e os **clocks de fábrica**
+Fallout 3 no cartão SD. A instalação nova já vem com `graphics=low`, `fps_limit=30` e os **clocks de fábrica**
 (1020 MHz CPU, 384 MHz GPU, 1331 MHz memória no portátil); o menu do launcher permite mudar o preset, o limite e reduzir
 efeitos na aba PERF. Pode haver engasgos curtos quando o SD carrega uma célula nova ou grava um save, e o mapa
 inteiro/DLCs ainda não foram testados de ponta a ponta. O estado por região está na tabela em inglês
@@ -283,7 +285,8 @@ mais pesados; morte/recarregar com save pesado ainda pode travar; DLCs não veri
 
    - **GAME** — **Resume game**, **Update NSP**, **Quit to home menu** (aperte **A** duas vezes para confirmar).
    - **GRAPHICS** — **Graphics preset**, **Frame limit**, **Antialiasing**.
-   - **TELEMETRY** — **Stats overlay**, **Take screenshot**, **Save telemetry**.
+   - **TELEMETRY** — **Stats overlay**, **Take screenshot**, **Save telemetry**, **Log size** (o log atual e as
+     sessões arquivadas; os logs antigos ficam em `logs/`, 3 sessões e 40 MB por padrão).
    - **Update NSP** — verifica a última release do GitHub ao iniciar o jogo. Se houver uma release mais nova, aparece um
      banner no topo do launcher; selecione **Update NSP** e aperte **A** para baixar o `fo3.nsp`, instalar por cima e
      reiniciar. Se estiver em dia, mostra **UP TO DATE**; **A** força uma nova checagem. Precisa de Wi-Fi/internet no
@@ -294,8 +297,9 @@ mais pesados; morte/recarregar com save pesado ainda pode travar; DLCs não veri
      cada campo pode ser ligado/desligado separadamente. O overlay aparece no canto superior esquerdo durante o jogo.
    - **Frame limit** — off / **30** / 60. **30 é o padrão e o recomendado** para 30 fps estáveis.
    - **Antialiasing** — off / FXAA / FXAA + sharpening.
-   - **Graphics preset** — low / medium / **high** / ultra. Aplica na próxima inicialização. O padrão é **medium**
-     (melhor equilíbrio para 30 fps); **high** e **ultra** funcionam, mas exigem mais da CPU.
+   - **Graphics preset** — **low** / medium / high / ultra. Aplica na próxima inicialização. O padrão é **low** (é onde
+     o frame rate segura); **medium**, **high** e **ultra** ficam mais bonitos, mas exigem mais da CPU. O preset também define os
+     clocks: low/medium de fábrica, high/ultra com boost de GPU/EMC (a CPU fica sempre em 1020 MHz).
    - **Take screenshot**, **Save telemetry**, **Quit to home menu**.
    - O visual do launcher imita um Pip-Boy/CRT: moldura verde arredondada com parafusos nos cantos, borda de vidro,
      scanlines, grade de fósforo suave e vinheta. O antigo **Skip intro** saiu do menu (a chave legada `intro` continua

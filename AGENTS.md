@@ -30,7 +30,7 @@ unverified build. When a request conflicts with the rules below, stop and flag t
    previous known-good NSP on the SD card for rollback. Do not bundle an unrelated change into a validation run.
 4. **Defaults are part of the contract.** Current defaults must stay unless a change is explicitly requested,
    justified, and tested as a release-level change:
-   - `graphics=medium`, `fps_limit=30`, `aa=fxaa`, `intro=1`, `frames_ahead=2`, `threads=1`
+   - `graphics=low`, `fps_limit=30`, `aa=fxaa`, `intro=1`, `frames_ahead=2`, `threads=1`
    - `barriers=all`, `layouts=general`, `mem_guard=0`, `profile=0`
    - `cpu_mhz=1020`, `gpu_mhz=0` (mode maximum: 384 handheld / 768 docked), `emc_mhz=1600`
    - build flags: `TSO=0`, `OPT=-O3`, `PGO=off`, `WINDOW_MB=2176`, `HOST_MB=992`
@@ -79,7 +79,7 @@ Minimum checks on every pass:
 | Boot | Cold cache (fresh install or cache moved aside) reaches the main menu; warm boot uses `mesa-cache/` and is faster; no unexpected `crash_log` or hang log |
 | Gameplay | New game → character creation → Vault 101 → exit to Capital Wasteland; walk/traverse; enter and leave interiors; save and reload a port save; load a PC 1.7.0.3 save; die and reload; fast travel |
 | Heavy cells | Megaton, Rivet City, and downtown cells (Dupont Circle, Farragut West) — watch fps/frame time and `[memmgr]` heap lines; include any area related to the issue or change |
-| Presets/display | Default `graphics=medium` + `fps_limit=30`; at least `low` and `high` (add `ultra` if memory, textures, shaders, or renderer are touched); `aa=off/fxaa/fxaa+`; FPS counter and Stats overlay |
+| Presets/display | Default `graphics=low` + `fps_limit=30`; at least `low` and `high` (add `ultra` if memory, textures, shaders, or renderer are touched); `aa=off/fxaa/fxaa+`; FPS counter and Stats overlay |
 | Launcher | `L + R + D-pad Up` opens/closes the menu; settings persist after restart; Save telemetry; screenshot; quit; update check/banner |
 | Stability/memory | Session of at least 30 minutes or multiple cell loads/deaths/saves; no `std::bad_alloc`, no `[memmgr]` host heap at ~99 %, no hang; telemetry bundle written at exit |
 | Audio | Music and radio transitions work without multi-second stalls; audio has no dropouts/glitches introduced by the change |

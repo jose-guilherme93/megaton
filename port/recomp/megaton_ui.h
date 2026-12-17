@@ -39,6 +39,8 @@ struct MegatonHost
     // self-update: one action button and a snapshot of its state
     void (*update_action)();
     void (*update_get)(MegatonUpdateInfo* out);
+    // logs: megaton.log and the archived sessions in logs/, in bytes (files), and their cap in MB
+    void (*log_info)(uint64_t* current, uint64_t* archived, int* files, uint64_t* cap_mb);
     // the version line in the header (build date, title)
     const char* title;
     const char* version;

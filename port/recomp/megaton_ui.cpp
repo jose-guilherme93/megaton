@@ -3,6 +3,7 @@
 // dropdown and a status line. Drawn with a 5x7 bitmap font so it needs no texture, no shader and no D3D9 state from the
 // game.
 #include "megaton_ui.h"
+#include "megaton_clocks.h"
 
 #include <algorithm>
 #include <chrono>
@@ -341,10 +342,8 @@ enum Item
     kPerfGrass,
     kPerfDecal,
     kPerfWater,
-    kPerfHdr,
     kPerfLod,
     kPerfActors,
-    kClock,
     kStats,
     kStatsFps,
     kStatsFrame,
@@ -357,25 +356,26 @@ enum Item
     kTelemetry,
     kMark,
     kSnapAB,
+    kLogSize,
     kCount
 };
 const char* const kLabels[kCount] = {
     "RESUME GAME",    "UPDATE NSP",     "QUIT TO HOME MENU", "GRAPHICS PRESET", "FRAME LIMIT",    "ANTIALIASING",
-    "SHADOWS",        "GRASS",          "DECALS",            "WATER",           "HDR",            "LOD DISTANCE",
-    "ACTOR DISTANCE", "CLOCK PROFILE",  "STATS OVERLAY",     "FPS",             "FRAME TIME",     "GPU TIME",
+    "SHADOWS",        "GRASS",          "DECALS",            "WATER",           "LOD DISTANCE",
+    "ACTOR DISTANCE", "STATS OVERLAY",     "FPS",             "FRAME TIME",     "GPU TIME",
     "MEMORY",
     "CLOCKS",         "SHADERS",        "DISPLAY",           "TAKE SCREENSHOT", "SAVE TELEMETRY", "MARK SCENE",
-    "SNAP A/B (1 S)",
+    "SNAP A/B (1 S)",  "LOG SIZE",
 };
 
 static const Item kGameItems[] = {kResume, kUpdate, kQuit};
 static const Item kGraphicsItems[] = {kGraphics, kLimit, kAA};
 // The performance reductions: each one is an extra INI override on top of the preset, applied at the next start.
-static const Item kPerfItems[] = {kPerfShadow, kPerfGrass, kPerfDecal, kPerfWater, kPerfHdr, kPerfLod, kPerfActors,
-                                  kClock};
-static const Item kTelemetryClosed[] = {kStats, kScreenshot, kMark, kSnapAB, kTelemetry};
+static const Item kPerfItems[] = {kPerfShadow, kPerfGrass, kPerfDecal, kPerfWater, kPerfLod, kPerfActors};
+static const Item kTelemetryClosed[] = {kStats, kScreenshot, kMark, kSnapAB, kTelemetry, kLogSize};
 static const Item kTelemetryOpen[] = {kStats,  kStatsFps,  kStatsFrame, kStatsGpu, kStatsMem,
-                                      kStatsClocks, kStatsShaders, kStatsDisplay, kScreenshot, kMark, kSnapAB, kTelemetry};
+                                      kStatsClocks, kStatsShaders, kStatsDisplay, kScreenshot, kMark, kSnapAB, kTelemetry,
+                                      kLogSize};
 
 struct StatChild
 {
@@ -401,7 +401,6 @@ const char* perf_key(Item it)
     case kPerfGrass: return "perf_grass";
     case kPerfDecal: return "perf_decals";
     case kPerfWater: return "perf_water";
-    case kPerfHdr: return "perf_hdr";
     case kPerfLod: return "perf_lod";
     case kPerfActors: return "perf_actors";
     default: return "";
@@ -454,12 +453,30 @@ bool setting_on(const char* key)
     return v.empty() || v != "0";
 }
 bool stats_master_on() { return setting("stats") == "1"; }
+// an overlay with every field off would draw an empty panel: nothing is shown then
+bool stats_field_on()
+{
+    for (const StatChild& c : kStatChildren)
+        if (setting_on(c.key)) return true;
+    return false;
+}
 
 std::string upper(std::string s)
 {
     for (char& c : s)
         if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
     return s;
+}
+
+// "CPU/GPU/EMC" caps of a preset; MAX is the console's stock maximum for the mode.
+std::string clock_text(const MegatonClockPreset& c)
+{
+    char b[48];
+    if (c.gpu_mhz && c.emc_mhz) snprintf(b, sizeof b, "%u/%u/%u", c.cpu_mhz, c.gpu_mhz, c.emc_mhz);
+    else if (c.gpu_mhz) snprintf(b, sizeof b, "%u/%u/MAX", c.cpu_mhz, c.gpu_mhz);
+    else if (c.emc_mhz) snprintf(b, sizeof b, "%u/MAX/%u", c.cpu_mhz, c.emc_mhz);
+    else snprintf(b, sizeof b, "%u/MAX/MAX", c.cpu_mhz);
+    return b;
 }
 
 void visible_items(const Item** out, int* count)
@@ -534,7 +551,6 @@ std::string value_of(Item item)
         const std::string v = setting("fps_limit");
         return v.empty() || v == "0" ? "OFF" : v;
     }
-    if (item == kClock) return atoi(setting("gpu_mhz").c_str()) >= 900 ? "BOOST" : "STOCK";
     if (item == kAA)
     {
         const std::string v = setting("aa");
@@ -544,8 +560,23 @@ std::string value_of(Item item)
     }
     if (item == kGraphics)
     {
-        std::string g = upper(setting("graphics"));
-        return g.empty() ? "MEDIUM" : g;
+        const std::string cur = setting("graphics").empty() ? "low" : setting("graphics");
+        return upper(cur) + "  " + clock_text(megaton_clocks_for(cur.c_str()));
+    }
+    if (item == kLogSize)
+    {
+        uint64_t cur = 0, arch = 0, cap = 40;
+        int files = 0;
+        if (g_host.log_info) g_host.log_info(&cur, &arch, &files, &cap);
+        char b[96];
+        snprintf(b, sizeof b, "NOW %llu KB  ARCH %.1f/%llu MB (%d)", (unsigned long long)(cur >> 10),
+                 (double)arch / 1048576.0, (unsigned long long)cap, files);
+        return b;
+    }
+    if (item == kPerfLod)
+    {
+        const int v = atoi(setting("perf_lod").c_str());
+        return v >= 2 ? "MINIMAL" : v == 1 ? "SHORT" : "FULL";
     }
     // the reductions are stored as "1 = reduced"; the row shows the feature itself, so its default is ON
     if (item >= kPerfShadow && item <= kPerfActors) return setting_on(perf_key(item)) ? "OFF" : "ON";
@@ -564,7 +595,7 @@ const char* next_graphics(int dir)
     const std::string cur = setting("graphics");
     for (int i = 0; i < 4; ++i)
         if (cur == order[i]) return order[(i + (dir < 0 ? 3 : 1)) % 4];
-    return order[1];
+    return order[0];   // low is the default
 }
 
 void change_item(int dir)
@@ -574,6 +605,7 @@ void change_item(int dir)
     {
         const bool on = stats_master_on();
         set_setting("stats", on ? "0" : "1");
+        if (!on && !stats_field_on()) set_setting("stats_fps", "1");   // nothing to show: start with the fps line
         g_stats_on = !on;
         g_row[kTabTelemetry] = 0;
         g_stats_last.clear();
@@ -603,13 +635,6 @@ void change_item(int dir)
         set_setting("fps_limit", next);
         status(!strcmp(next, "0") ? "frame limit off" : std::string("frame limit ") + next + " fps");
     }
-    else if (item == kClock)
-    {
-        const bool boost = atoi(setting("gpu_mhz").c_str()) >= 900;
-        set_setting("gpu_mhz", boost ? "0" : "921");
-        set_setting("emc_mhz", boost ? "0" : "1600");
-        status(boost ? "clock profile: STOCK (next start)" : "clock profile: BOOST 921/1600 MHz (next start)");
-    }
     else if (item == kAA)
     {
         const std::string cur = setting("aa");
@@ -620,6 +645,14 @@ void change_item(int dir)
             next = cur == "off" ? "fxaa" : cur == "fxaa" ? "fxaa+" : "off";
         set_setting("aa", next);
         status(!strcmp(next, "off") ? "antialiasing off" : !strcmp(next, "fxaa") ? "FXAA on" : "FXAA + sharpening on");
+    }
+    else if (item == kPerfLod)
+    {
+        const int v = atoi(setting("perf_lod").c_str());
+        const int next = (v + (dir < 0 ? 2 : 1)) % 3;
+        set_setting("perf_lod", next == 2 ? "2" : next == 1 ? "1" : "0");
+        status(std::string("lod distance: ") + (next == 2 ? "MINIMAL" : next == 1 ? "SHORT" : "FULL") +
+               " (restart the game to apply)");
     }
     else if (item >= kPerfShadow && item <= kPerfActors)
     {
@@ -633,7 +666,8 @@ void change_item(int dir)
     {
         const char* g = next_graphics(dir);
         set_setting("graphics", g);
-        status(std::string("graphics preset: ") + upper(g) + " (restart the game to apply)");
+        status(std::string("graphics preset: ") + upper(g) + "  clocks " + clock_text(megaton_clocks_for(g)) +
+               " (restart the game to apply)");
     }
 }
 
@@ -664,10 +698,8 @@ void do_action()
         case kPerfGrass:
         case kPerfDecal:
         case kPerfWater:
-        case kPerfHdr:
         case kPerfLod:
         case kPerfActors:
-        case kClock:
         case kStats:
         case kStatsFps:
         case kStatsFrame:
@@ -685,6 +717,17 @@ void do_action()
         case kSnapAB:
             if (g_host.snap_ab) g_host.snap_ab();
             break;
+        case kLogSize:
+        {
+            uint64_t cur = 0, arch = 0, cap = 40;
+            int files = 0;
+            if (g_host.log_info) g_host.log_info(&cur, &arch, &files, &cap);
+            char b[128];
+            snprintf(b, sizeof b, "logs: now %llu KB; %d past sessions, %.1f MB of %llu MB (oldest deleted first)",
+                     (unsigned long long)(cur >> 10), files, (double)arch / 1048576.0, (unsigned long long)cap);
+            status(b);
+            break;
+        }
         case kTelemetry:
             if (g_host.save_telemetry) g_host.save_telemetry();
             break;
@@ -931,6 +974,27 @@ void draw_menu()
         if (child && idx + 1 < n && !is_stats_child(items[idx + 1])) y += 4;
     }
 
+    // GRAPHICS: the clock profile each preset asks for at the next start, and the clocks running now.
+    if (g_tab == kTabGraphics)
+    {
+        const std::string cur = setting("graphics").empty() ? "low" : setting("graphics");
+        int iy = box_y + 140;
+        draw_text(px, W, H, 56, iy, 2, kPhos, "CLOCKS BY PRESET (NEXT START)");
+        iy += 20;
+        for (const MegatonClockPreset& c : kMegatonClockPresets)
+        {
+            const bool active = cur == c.preset;
+            char line[64];
+            snprintf(line, sizeof line, "%-7s %s", upper(c.preset).c_str(), clock_text(c).c_str());
+            draw_text(px, W, H, 56, iy, 2, active ? kPhosHi : kPhosDim, line);
+            iy += 17;
+        }
+        char now[64];
+        snprintf(now, sizeof now, "NOW     %u/%u/%u MHZ", g_stats.cpu_mhz, g_stats.gpu_mhz, g_stats.emc_mhz);
+        draw_text(px, W, H, 56, iy + 4, 2, kPhos, now);
+        draw_text(px, W, H, 56, iy + 21, 1, kPhosFaint, "MAX = THE CONSOLE'S STOCK MAXIMUM FOR THE MODE");
+    }
+
     // status/console line: wrapped once, prompt marker, bright on the first line
     if (!g_status.empty())
     {
@@ -1086,8 +1150,6 @@ void draw_stats()
             snprintf(b, sizeof b, "DISPLAY %ux%u", g_stats.width, g_stats.height);
         add(b, kPhosDim);
     }
-    if (n == 0) add("STATS: NO FIELDS SELECTED", kWarn);
-
     const int W = (int)kStatsW;
     int H = 12;
     for (int i = 0; i < n; ++i) H += rows[i].h;
@@ -1292,7 +1354,7 @@ const uint8_t* megaton_frame(uint32_t* w, uint32_t* h, uint64_t* version, bool* 
         *fullscreen = true;
         return (const uint8_t*)g_px.data();
     }
-    if (!g_stats_on) return nullptr;
+    if (!g_stats_on || !stats_field_on()) return nullptr;
     // the panel is uploads: refresh it four times a second, not every frame
     const std::string now = stats_signature();
     static std::chrono::steady_clock::time_point last{};

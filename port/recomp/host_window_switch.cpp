@@ -23,6 +23,7 @@
 #include <switch/nvidia/map.h>
 
 #include <atomic>
+#include <chrono>
 #include <map>
 #include <set>
 #include <string>
@@ -36,6 +37,7 @@
 #include "megaton_ui.h"
 #include "megaton_updater.h"
 #include "megaton_perf.h"
+#include "megaton_clocks.h"
 
 void host_flush_log();                              // host_posix.cpp
 void profiler_start(bool on);                       // host_posix.cpp
@@ -438,7 +440,7 @@ void load_settings()
     g_ini_path = dir + "/megaton.ini";
     const std::string path = g_ini_path;
     bool show_fps = false, profile = false, threads = true;
-    std::string graphics = "medium";
+    std::string graphics = "low";
     int frames_ahead = 2;
     std::string barriers = "all";                   // GPU pipeline barriers: all (safe) | fine (scoped)
     std::string layouts = "general";                // image layouts: general (safe) | optimal (compressed)
@@ -452,13 +454,14 @@ void load_settings()
     int perf_log = 1;                                // structured perf.jsonl: 0 off, 1 every 5 s, 2 every 1 s
     // the PERF tab's reductions: each one is an extra INI override on top of the graphics preset, applied at the next start
     bool perf_shadows = false, perf_grass = false, perf_decals = false, perf_water = false;
-    bool perf_hdr = false, perf_lod = false, perf_actors = false;
-    g_settings = {{"show_fps", "0"},  {"profile", "0"},    {"graphics", "medium"},
+    int perf_lod = 2;                               // 0 full, 1 short, 2 minimal view distance (the default)
+    bool perf_actors = false;
+    g_settings = {{"show_fps", "0"},  {"profile", "0"},    {"graphics", "low"},
                   {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "all"},
                   {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}, {"fps_limit", "30"},
                   {"aa", "fxaa"}, {"intro", "1"}, {"perf_log", "1"},
                   {"perf_shadows", "0"}, {"perf_grass", "0"}, {"perf_decals", "0"}, {"perf_water", "0"},
-                  {"perf_hdr", "0"}, {"perf_lod", "0"}, {"perf_actors", "0"},
+                  {"perf_lod", "2"}, {"perf_actors", "0"},
                   {"stats_fps", "1"}, {"stats_frame", "1"}, {"stats_gpu", "1"}, {"stats_mem", "1"},
                   {"stats_clocks", "1"}, {"stats_shaders", "1"}, {"stats_display", "1"},
                   {"snap_frames", ""}, {"mem_trace", "0"}};
@@ -493,8 +496,7 @@ void load_settings()
             if (!strcmp(key, "perf_grass")) perf_grass = v != 0;
             if (!strcmp(key, "perf_decals")) perf_decals = v != 0;
             if (!strcmp(key, "perf_water")) perf_water = v != 0;
-            if (!strcmp(key, "perf_hdr")) perf_hdr = v != 0;
-            if (!strcmp(key, "perf_lod")) perf_lod = v != 0;
+            if (!strcmp(key, "perf_lod")) perf_lod = v < 0 ? 0 : v > 2 ? 2 : v;
             if (!strcmp(key, "perf_actors")) perf_actors = v != 0;
             seen.insert(key);
         }
@@ -508,9 +510,11 @@ void load_settings()
         {"profile", "# profile: 1 writes where the game's time goes to megaton.log every 10 seconds (for performance work), "
                     "0 stops it (default: off, the sampler costs a few percent)\nprofile=0\n"},
         {"graphics", "# graphics: low, medium, high or ultra. low and medium are the game's own Low and Medium presets, minus\n"
-                     "#   their texture, HDR and filtering cuts (the console's GPU has room; its CPU does not). high: the\n"
+                     "#   their texture and filtering cuts (the console's GPU has room; its CPU does not). high: the\n"
                      "#   game's defaults. ultra: its Very High preset (longest view distances, shadows, full water), the\n"
-                     "#   most work for the CPU. medium is the default on Switch 1\ngraphics=medium\n"},
+                     "#   most work for the CPU. low is the default on Switch 1 (it is where the frame rate holds).\n"
+                     "#   The preset also sets the clocks: low/medium stock, high/ultra GPU/EMC boost (the CPU stays\n"
+                     "#   at 1020 MHz).\ngraphics=low\n"},
         {"frames_ahead", "# frames_ahead: how many frames the game may prepare while the screen is still being drawn: 2 is "
                          "smoother,\n#   1 has the least input delay\nframes_ahead=2\n"},
         {"threads", "# threads: 1 runs the game's AI, particles, blood and face animation on their own threads (the game's "
@@ -542,25 +546,25 @@ void load_settings()
         {"stats_shaders", "# stats_shaders: 1 shows pipeline/shader compilation and cache info in the stats overlay.\n"
                           "stats_shaders=1\n"},
         {"stats_display", "# stats_display: 1 shows resolution and graphics preset in the stats overlay.\nstats_display=1\n"},
-        {"cpu_mhz", "# cpu_mhz: the CPU rate, in MHz, applied at start-up. Default 1020 (the Switch 1 handheld rate);\n"
-                    "#   1785 is its boost rate, which leaves the SoC less room for the GPU and memory. 0 = the highest\n"
-                    "#   rate the console offers.\ncpu_mhz=1020\n"},
-        {"gpu_mhz", "# gpu_mhz: the GPU rate. 0 (default) = the mode's stock maximum: 384 MHz handheld, 768 docked.\n"
-                    "#   The console also accepts 921 MHz (a boost above Nintendo's rates): more GPU headroom, more power\n"
-                    "#   and heat, less left for the CPU. 307 is the lowest rate.\ngpu_mhz=0\n"},
         {"mem_trace", "# mem_trace: debugging. 1 reports the busiest allocation sites in the periodic stats (one sample in\n"
                       "#   64), for tracking down a runaway allocator. Off by default.\nmem_trace=0\n"},
         {"perf_log", "# perf_log: structured performance log for tuning: 1 (default) writes perf.jsonl next to\n"
                      "#   megaton.log every 5 s (fps, frame-time percentiles, where the time went, memory), 2 every 1 s,\n"
                      "#   0 turns it off. Mark scene in the launcher splits it into benchmark segments;\n"
                      "#   tools/perf_report.py reads it.\nperf_log=1\n"},
+        {"log_max_mb", "# log_max_mb / log_max_files: each start moves the previous megaton.log (and hang dump) into\n"
+                       "#   logs/ as a session file; the folder keeps at most this many MB and this many files, oldest\n"
+                       "#   deleted first (the newest is always kept). The Telemetry tab shows the size.\n"
+                       "log_max_mb=40\n"},
+        {"log_max_files", "log_max_files=3\n"},
         {"perf_shadows", "# The PERF tab: extra reductions on top of the graphics preset, at the next start.\n"
                          "#   perf_shadows: 1 removes all shadows (actor shadows and shadow maps)\nperf_shadows=0\n"},
         {"perf_grass", "#   perf_grass: 1 removes grass\nperf_grass=0\n"},
         {"perf_decals", "#   perf_decals: 1 removes decals (bullet holes, blood splats)\nperf_decals=0\n"},
         {"perf_water", "#   perf_water: 1 removes water reflections, refractions, depth and displacement\nperf_water=0\n"},
-        {"perf_hdr", "#   perf_hdr: 1 turns off high dynamic range lighting (one less target and pass)\nperf_hdr=0\n"},
-        {"perf_lod", "#   perf_lod: 1 shortens object/terrain/tree load distances\nperf_lod=0\n"},
+        {"perf_lod", "#   perf_lod: view distance. 0 full, 1 short (objects/terrain/trees), 2 minimal (the heaviest\n"
+                     "#   reduction; expect pop-in). 2 is the default on Switch 1. Also in the in-game menu as\n"
+                     "#   LOD DISTANCE\nperf_lod=2\n"},
         {"perf_actors", "#   perf_actors: 1 shortens the distance actors and items stay visible\nperf_actors=0\n"},
         {"snap_frames", "# snap_frames: debugging. A comma list of frame numbers whose picture is written to\n"
                         "#   screenshots/boot_<frame>.png, e.g. 20,60,120,300. Empty (default) writes none.\nsnap_frames=\n"},
@@ -569,8 +573,6 @@ void load_settings()
         {"aa", "# aa: antialiasing of the finished picture. The game's own Direct3D 9 settings have none, so its edges are\n"
                "#   hard. fxaa (default) smooths them with one cheap pass; fxaa+ adds a light unsharp mask to give back the\n"
                "#   detail the filter blurs; off leaves the picture untouched. Also in the in-game menu.\naa=fxaa\n"},
-        {"emc_mhz", "# emc_mhz: the memory (EMC) rate. 0 (default) = the mode's stock maximum: 1331 MHz handheld,\n"
-                    "#   1600 docked. Raising it gives both the CPU and the GPU more bandwidth (test it: it also draws power).\nemc_mhz=0\n"},
     };
     std::string add;
     for (auto& d : kDefaults)
@@ -631,7 +633,7 @@ void load_settings()
         // path (the flickering puddles, also next to Megaton's caravan)
         "bUseWaterReflections:Water=1;bUseWaterReflectionBlur:Water=1;bUseWaterDisplacements:Water=0;"
         "bUseWaterDepth:Water=1;iWaterReflectWidth:Water=1024;iWaterReflectHeight:Water=1024;iWaterBlurAmount:Water=4;"
-        "bAutoWaterSilhouetteReflections:Water=0;bForceHighDetailReflections:Water=1;bDoHighDynamicRange:BlurShaderHDR=1";
+        "bAutoWaterSilhouetteReflections:Water=0;bForceHighDetailReflections:Water=1";
     static const char* const kThreads =
         "bUseThreadedAI:General=1;bUseThreadedMorpher:General=1;bUseThreadedBlood:General=1;"
         "bUseThreadedParticleSystem:General=1;bUseThreadedTempEffects:General=1";
@@ -648,12 +650,19 @@ void load_settings()
     reduce(perf_water, "bUseWaterShader:Water=0;bUseWaterRefractions:Water=0;bUseWaterReflections:Water=0;"
                        "bUseWaterDepth:Water=0;bUseWaterDisplacements:Water=0;bUseWaterReflectionBlur:Water=0;"
                        "bUseWaterLOD:Water=0;bUsePerWorldSpaceWaterNoise:Water=0;bUseWaterHiRes:Water=0");
-    reduce(perf_hdr, "bDoHighDynamicRange:BlurShaderHDR=0");
-    reduce(perf_lod, "fBlockLoadDistance:TerrainManager=60000;fBlockLoadDistanceLow:TerrainManager=30000;"
+    if (perf_lod >= 2)
+        reduce(true, "fBlockLoadDistance:TerrainManager=25000;fBlockLoadDistanceLow:TerrainManager=12000;"
+                     "fHighBlockLoadDistanceLow:TerrainManager=8000;fTreeLoadDistance:TerrainManager=0;"
+                     "fSplitDistanceMult:TerrainManager=0.4;fLODFadeOutMultObjects:LOD=1.5");
+    else if (perf_lod == 1)
+        reduce(true, "fBlockLoadDistance:TerrainManager=60000;fBlockLoadDistanceLow:TerrainManager=30000;"
                      "fHighBlockLoadDistanceLow:TerrainManager=15000;fTreeLoadDistance:TerrainManager=15000;"
                      "fSplitDistanceMult:TerrainManager=1.0");
     reduce(perf_actors, "fLODFadeOutMultActors:LOD=2.5;fLODFadeOutMultItems:LOD=3.5");
-    std::string ini = perf_ini;
+    // High dynamic range stays off: the Switch has no HDR display, and its FP16 render targets
+    // (1280x720 A16B16G16R16F = 7 MB each) are what ran the host heap out on the heavy Rivet City save.
+    std::string ini = "bDoHighDynamicRange:BlurShaderHDR=0";
+    if (!perf_ini.empty()) ini += ";" + perf_ini;
     const std::string preset = graphics == "low" ? kLow : graphics == "medium" ? kMedium : graphics == "high" ? kHigh
                             : graphics == "ultra" ? kUltra : "";
     if (!preset.empty()) ini += std::string(ini.empty() ? "" : ";") + preset;
@@ -672,9 +681,9 @@ void load_settings()
     setenv("FNV_LAYOUTS", layouts.c_str(), 1);       // renderer_vk.cpp reads this (optimal_layouts())
     setenv("FNV_CRASH_LOG", crash == "off" ? "0" : "1", 1);   // renderer_vk.cpp reads this (crash_log())
     char m[320];
-    snprintf(m, sizeof m, "[switch] settings: show_fps=%d profile=%d graphics=%s threads=%d frames_ahead=%d barriers=%s layouts=%s crash_log=%s aa=%s intro=%d perf_log=%d reductions=%d%d%d%d%d%d%d\n",
+    snprintf(m, sizeof m, "[switch] settings: show_fps=%d profile=%d graphics=%s threads=%d frames_ahead=%d barriers=%s layouts=%s crash_log=%s aa=%s intro=%d perf_log=%d reductions=%d%d%d%d%d%d\n",
              show_fps ? 1 : 0, profile ? 1 : 0, graphics.c_str(), threads ? 1 : 0, frames_ahead, barriers.c_str(), layouts.c_str(), crash.c_str(), aa.c_str(), skip_intro ? 1 : 0, perf_log,
-             perf_shadows ? 1 : 0, perf_grass ? 1 : 0, perf_decals ? 1 : 0, perf_water ? 1 : 0, perf_hdr ? 1 : 0, perf_lod ? 1 : 0, perf_actors ? 1 : 0);
+             perf_shadows ? 1 : 0, perf_grass ? 1 : 0, perf_decals ? 1 : 0, perf_water ? 1 : 0, perf_lod, perf_actors ? 1 : 0);
     fnv_host_log(m);
 #if defined(FNV_TSO_BUILD) && FNV_TSO_BUILD
     fnv_host_log("[switch] x86 store order: on (the game's stores are release stores)\n");
@@ -691,15 +700,11 @@ void load_settings()
     else if (perf_log)
         fnv_host_log("[perf] perf_log is set but perf.jsonl could not be opened here\n");
 }
-// The CPU bus clock. libnx starts a homebrew app at the system default (1020 MHz on the Switch 1 in handheld mode),
-// not the rate the hardware can sustain, and FNV is bound on its main thread, so the game runs the CPU well below
-// spec. This opens a clkrst session on the CPU bus, asks the device for the clock rates it actually supports, and
-// sets the highest (1785 MHz). The session is kept open for the life of the process (closing it lets the clock fall
-// back). GPU and memory (EMC) clocks are deliberately left at their defaults: they share a power/thermal budget with
-// the CPU, and forcing them to maximum has made other Switch homebrew ports slower, not faster.
-// The clocks. The Switch 1 in handheld mode runs its CPU at 1020 MHz, GPU at 384 and memory at 1600; asking for the
-// 1785 MHz boost leaves the SoC less room for the GPU and memory, which made the frame time worse in practice. The
-// defaults are the handheld maxima (megaton.ini: cpu_mhz / gpu_mhz / emc_mhz; 0 = the mode's own maximum).
+// The clocks. Stock is CPU 1020 MHz, GPU 384 (768 docked) and memory 1331 (1600 docked). The GPU also takes a boost
+// above Nintendo's rates (921 asked; this unit offers 844) and memory 1600. The graphics preset picks the profile:
+// low/medium stock, high/ultra GPU+EMC boost (raise_clocks). The CPU's 1785 MHz boost is never used: it was measured
+// to lower the frame rate by taking power from the GPU and memory. The clkrst sessions stay open for the life of the
+// process (closing them lets the clocks fall back).
 struct ClockUnit
 {
     ClkrstSession s;
@@ -709,17 +714,17 @@ struct ClockUnit
 };
 ClockUnit g_clk[3] = {{ {}, false, 0, "CPU" }, { {}, false, 0, "GPU" }, { {}, false, 0, "EMC" }};
 
-uint32_t clock_cfg(const char* key, uint32_t dflt)
+// The graphics preset, straight from megaton.ini (raise_clocks runs before the menu settings are loaded).
+std::string clock_graphics()
 {
     std::string ini = fnv_host_exe_path();
     ini = ini.substr(0, ini.find_last_of('/')) + "/megaton.ini";
-    uint32_t v = dflt;
+    char v[64] = "medium";
     if (FILE* f = fopen(ini.c_str(), "r"))
     {
         char line[160];
-        const std::string pat = std::string(" ") + key + " = %u";
         while (fgets(line, sizeof line, f))
-            if (sscanf(line, pat.c_str(), &v) == 1) break;
+            if (sscanf(line, " graphics = %63s", v) == 1) break;
         fclose(f);
     }
     return v;
@@ -773,15 +778,21 @@ void raise_clocks()
         return;
     }
     const bool docked = appletGetOperationMode() == AppletOperationMode_Console;
-    fnv_host_cpu_mhz = set_clock(g_clk[0], PcvModuleId_CpuBus, clock_cfg("cpu_mhz", 1020));
-    // 0 (and an absent key) is the mode's stock maximum, what Nintendo ships: 384 MHz GPU / 1331 MHz EMC handheld,
-    // 768 / 1600 docked. The console also offers a 921 MHz GPU boost, which is what an uncapped 0 used to select.
-    uint32_t gpu_cap = clock_cfg("gpu_mhz", docked ? 768 : 384);
-    if (!gpu_cap) gpu_cap = docked ? 768 : 384;
+    // The graphics preset carries the clock profile (megaton_clocks.h): the CPU cap is the same table the launcher
+    // shows. GPU/EMC caps are clamped to the mode's stock rates so a preset never downclocks below them.
+    const std::string preset = clock_graphics();
+    const MegatonClockPreset& clk = megaton_clocks_for(preset.c_str());
+    const uint32_t gpu_cap = clk.gpu_mhz ? (clk.gpu_mhz > (docked ? 768u : 384u) ? clk.gpu_mhz : (docked ? 768u : 384u))
+                                        : (docked ? 768u : 384u);
+    const uint32_t emc_cap = clk.emc_mhz ? (clk.emc_mhz > (docked ? 1600u : 1331u) ? clk.emc_mhz : (docked ? 1600u : 1331u))
+                                        : (docked ? 1600u : 1331u);
+    fnv_host_cpu_mhz = set_clock(g_clk[0], PcvModuleId_CpuBus, clk.cpu_mhz);
     fnv_host_gpu_mhz = set_clock(g_clk[1], PcvModuleId_GPU, gpu_cap);
-    uint32_t emc_cap = clock_cfg("emc_mhz", docked ? 1600 : 1331);
-    if (!emc_cap) emc_cap = docked ? 1600 : 1331;
     fnv_host_emc_mhz = set_clock(g_clk[2], PcvModuleId_EMC, emc_cap);
+    char m[160];
+    snprintf(m, sizeof m, "[switch] clock profile: graphics=%s -> CPU %u, GPU %u, EMC %u MHz\n", preset.c_str(),
+             fnv_host_cpu_mhz, fnv_host_gpu_mhz, fnv_host_emc_mhz);
+    fnv_host_log(m);
 }
 
 // The system drops the clocks back to its defaults across a HOME-menu suspend or a dock/undock. Called when the game
@@ -912,6 +923,44 @@ static Framebuffer g_dev_fb;
 static bool g_dev_fb_on = false;
 #endif
 // menu callbacks/settings shared by the Vulkan path and the dev software-framebuffer path
+// The launcher's LOG SIZE row: the running log and the archived sessions (host_posix.cpp keeps them under logs/).
+// Cached for a couple of seconds: the row is redrawn whenever the menu is, and the folder lives on the SD card.
+void log_info(uint64_t* current, uint64_t* archived, int* files, uint64_t* cap_mb)
+{
+    static uint64_t c_cur, c_arch, c_cap;
+    static int c_files;
+    static std::chrono::steady_clock::time_point last{};
+    const auto now = std::chrono::steady_clock::now();
+    if (last.time_since_epoch().count() == 0 || std::chrono::duration<double>(now - last).count() > 2.0)
+    {
+        last = now;
+        c_cur = c_arch = 0;
+        c_files = 0;
+        c_cap = 40;
+        const auto cap = g_settings.find("log_max_mb");
+        if (cap != g_settings.end()) c_cap = strtoull(cap->second.c_str(), nullptr, 10);
+        struct stat st;
+        if (!stat((g_game_dir + "/megaton.log").c_str(), &st)) c_cur = (uint64_t)st.st_size;
+        if (DIR* d = opendir((g_game_dir + "/logs").c_str()))
+        {
+            while (struct dirent* e = readdir(d))
+            {
+                if (e->d_name[0] == '.') continue;
+                if (!stat((g_game_dir + "/logs/" + e->d_name).c_str(), &st) && !S_ISDIR(st.st_mode))
+                {
+                    c_arch += (uint64_t)st.st_size;
+                    ++c_files;
+                }
+            }
+            closedir(d);
+        }
+    }
+    *current = c_cur;
+    *archived = c_arch;
+    *files = c_files;
+    *cap_mb = c_cap;
+}
+
 static void init_menu_host()
 {
     load_settings();
@@ -921,7 +970,7 @@ static void init_menu_host()
     static std::string g_menu_version;
     g_menu_version = ver;
     static const MegatonHost menu_host{settings_get, settings_set, save_telemetry, take_screenshot, mark_scene, snap_ab, quit_to_home,
-                                       megaton_update_action, megaton_update_get, "MEGATON",
+                                       megaton_update_action, megaton_update_get, log_info, "MEGATON",
                                        g_menu_version.c_str()};
     perf_log_meta("version", g_menu_version.c_str());
     megaton_bind(menu_host);

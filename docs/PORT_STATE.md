@@ -8,7 +8,7 @@ It is written for whoever continues the work (including future me). Numbers here
 ## 0. Where the port stands (2026-12-14)
 
 **Playable at a locked 30 fps.** Boot → main menu → character creation → Vault 101 → Capital Wasteland, quests, combat,
-dialogue, death and reload, and saves from both the PC and the port. Fresh installs default to **`graphics=medium` and
+dialogue, death and reload, and saves from both the PC and the port. Fresh installs default to **`graphics=low` and
 `fps_limit=30`** (33 ms frames) at stock clocks (1020/384/1331); `high` also works, and maximum clocks
 (1785/921/1600) reach **60 fps in interiors and light exteriors**, 30–50 in heavy urban cells. FXAA antialiasing, a
 pipeline/shader cache, an in-game launcher with **self-update from GitHub releases**, and telemetry are in.
@@ -123,13 +123,17 @@ consumer, not the textures.
 ## 5. Clocks
 
 `host_window_switch.cpp` opens `clkrst` sessions for **CPU (PcvModuleId_CpuBus)**, **GPU (PcvModuleId_Gpu)** and
-**EMC (PcvModuleId_Emc)** and sets, by default, the handheld maxima from `megaton.ini`: `cpu_mhz=1020`,
-`gpu_mhz=0`, `emc_mhz=0`. **2026-12-16:** until this change, `0` meant "no cap" and `set_clock` selected the console's
-highest offered rate: **921 MHz GPU** (`[switch] GPU clock 307 -> 921 MHz` in every earlier log) and 1600 MHz EMC, not
-the documented 384/768 mode maximum. `0` now means the mode's stock maximum (GPU 384 handheld / 768 docked, EMC 1331 /
-1600); `megaton.ini` can still pin 921 or 1600 as the one-variable A/B for GPU headroom vs power, heat and what is left
-for the CPU.
-The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it measurably reduced frame rate.
+**EMC (PcvModuleId_Emc)**. Since 2026-12-17 the **graphics preset decides the clock profile** (the manual
+`cpu_mhz`/`gpu_mhz`/`emc_mhz` keys and the launcher's Clock profile item are gone):
+
+| Preset | CPU | GPU | EMC |
+|---|---|---|---|
+| low, medium | 1020 MHz | stock: 384 handheld / 768 docked | stock: 1331 / 1600 |
+| high, ultra | 1020 MHz | boost: 921 asked (844 on this unit) | 1600 |
+
+The CPU stays at its stock 1020 MHz in every preset: the 1785 MHz boost was measured to lower the frame rate (it takes
+power from GPU and memory), and the GPU is idle in the heavy CPU-bound scenes, so only the heaviest presets pay for the
+GPU/EMC boost. The clocks are re-applied after HOME/dock. Not yet tested on hardware in this form.
 
 ## 6. Menu, overlays, telemetry, logs
 
@@ -141,9 +145,11 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
   - **GRAPHICS:** Graphics preset (low/medium/high/ultra, next start), Frame limit (off/30/60, default 30), Antialiasing
     (off/FXAA/FXAA+sharp).
   - **PERF:** extra reductions on top of the preset, applied at the next start (`perf_*` keys): Shadows off, Grass off,
-    Decals off, Water off, HDR off, Short LOD, Near actors. They are prepended to the INI overrides (the first match wins).
+    Decals off, Water off, Short LOD, Near actors. They are prepended to the INI overrides (the first match wins).
+    HDR is always off (the Switch has no HDR display, and its FP16 render targets cost 7 MB each at 720p).
   - **TELEMETRY:** Stats overlay (master checkbox + expandable nested child toggles: FPS, Frame time, GPU time, Memory,
-    Clocks, Shaders, Display), Take screenshot, Mark scene (a point in the structured perf log), Save telemetry.
+    Clocks, Shaders, Display), Take screenshot, Mark scene (a point in the structured perf log), Save telemetry,
+    Log size (the running log and the archived sessions against their cap).
   Child toggles live in `stats_fps` ... `stats_display`; stats collapse when `stats=0` and the overlay panel draws only
   the enabled fields. The old **Skip intro** item and FPS counter item are gone from the menu (legacy `intro` /
   `show_fps` keys still work in INI). While open the game receives neutral pad input. The 2026-12-15 redesign was
@@ -173,7 +179,9 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
   area or material can still compile once. Deleting the folder forces a full recompile; copying `megaton.pcache`
   between installs of the same game data and driver build skips it (the only "precompile" that exists: the blob is
   built from the player's own assets, so it cannot ship with the port).
-- **Files next to the game:** `megaton.log` (main log, flushed every frame with `crash_log=on`), `megaton_hang.log`
+- **Files next to the game:** `megaton.log` (main log, flushed every frame with `crash_log=on`), `logs/` (each start
+  moves the previous log, and its hang dump, here as `session-<date>-<time>.log`; the folder is capped by
+  `log_max_files`/`log_max_mb`, 3 files and 40 MB by default, oldest deleted first), `megaton_hang.log`
   (watchdog: stack of every thread when no frame for 8 s), `megaton.ini` (settings), `fnv_prof.txt` (per-function
   counts when built with FNV_PROFILE_STACK), `telemetry/<date>/` (report + settings + log, written automatically at exit),
   `screenshots/`, `docs/My Games/Fallout3/Saves/` (the game's saves).
@@ -187,7 +195,7 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
 | `show_fps` | 0 | the old 3×5 fps counter in the corner; only while `stats=1` |
 | `profile` | 0 | 1 = per-function profiler every 10 s (costs a few percent) |
 | `perf_log` | 1 | structured `perf.jsonl` (`megaton_perf.cpp`): 1 every 5 s (default), 2 every 1 s, 0 off; marks from the launcher split it into benchmark segments. Read by `tools/perf_report.py`, compared by `tools/perf_compare.py` |
-| `graphics` | medium | low/medium/high/ultra: INI overrides (shadows, LOD, decals, water, HDR). Do **not** change texture quality |
+| `graphics` | low | low/medium/high/ultra: INI overrides (shadows, LOD, decals, water) and the clock profile. Do **not** change texture quality |
 | `frames_ahead` | 2 | frames the game may prepare ahead (2 smoother, 1 less latency) |
 | `threads` | 1 | the game's own threaded AI/particles/blood/morpher/temp effects |
 | `barriers` | all | GPU pipeline barriers: `all` (safe) or `fine` (scoped, faster; once caused a hang — test alone) |
@@ -205,7 +213,11 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
 | `fps_limit` | 30 | 0/30/60 present-rate cap (default 30; absolute deadline, 1 ms sleeps and a short final spin) |
 | `aa` | fxaa | off / fxaa / fxaa+: antialiasing of the finished picture (the game has none) |
 | `intro` | 1 | legacy INI key: 1 skips the intro movie and starts at the main menu, 0 plays it. Not shown in the launcher |
-| `cpu_mhz` `gpu_mhz` `emc_mhz` | 1020 / 0 / 1600 | clocks (0 = mode maximum) |
+| `log_max_mb` | 40 | size cap of the `logs/` archive (oldest sessions deleted first; the newest is always kept) |
+| `log_max_files` | 3 | file cap of the same archive |
+
+The clocks are no longer INI keys: the `graphics` preset picks them (section 5).
+
 
 Environment switches: `FNV_BSADBG=1` (per-read archive traces), `FNV_MEMMGR_OFF=1` (the game's own allocator),
 `FNV_MEM_GUARD=1`, `FNV_SNAP`, `FNV_PROFILE_STACK`, `FNV_FIRST_RUN` (set by the host), `MESA_SHADER_CACHE_*`.
@@ -368,8 +380,8 @@ Remaining levers, in order of expected value:
    `callee_saved_pass`, and bails out of any function with a jump it cannot follow. Not retested on hardware yet.
 2. **Native replacements for the hottest guest functions** (the FNV port's approach; `native_math.cpp` exists upstream):
    needs a profile run, then reimplement the top function(s) in C++ and compare with `FNV_NATIVE_CHECK`.
-3. **Graphics preset policy:** 60 in the open world is only plausible at low/medium; make that the documented default and
-   keep ultra as an explicit choice.
+3. **Graphics preset policy:** 60 in the open world is only plausible at low/medium. **2026-12-17:** low is the default
+   now; ultra stays an explicit choice.
 4. GPU-side: the pipeline cache already removes compile hitches; the GPU is below 16 ms at low/medium.
 
 ## 11. Fixed bugs and their causes (chronological, for context)
@@ -551,7 +563,7 @@ stall line and the file can be matched. The intro movie (3 s, once) is gone with
 - **RenderingInfo.txt** write fails (`I/O error`) even with full permissions; harmless but unexplained.
 - **Death path:** after the slab fix, the death/menu load should fit; confirm it returns to the menu reliably.
 - **Telemetry menu action:** now writes only the report (no freeze); the full bundle is automatic at exit.
-- **FPS target (decided):** default `graphics=medium` + `fps_limit=30` (steady 30 fps); `high`/`ultra` remain
+- **FPS target (decided):** default `graphics=low` + `fps_limit=30` (steady 30 fps); `high`/`ultra` remain
   selectable for users who want the extra view distance/shadows at more CPU cost.
 - **Performance telemetry (Phase 0, 2026-12-15, not hardware-tested):** `perf_log` writes `perf.jsonl` (run record
   with every setting, 5 s or 1 s intervals with frame-time percentiles and waits, marks, slow events for archive reads,

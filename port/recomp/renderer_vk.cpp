@@ -121,7 +121,10 @@ void warn_once(const std::string& m)
 
 // ---- device --------------------------------------------------------------------------------------------------------
 const int kFrames = 2;
-const uint32_t kUniformArena = 8u << 20, kVertexArena = 16u << 20, kStagingArena = 64u << 20;
+// 32 MB of staging per frame instead of 64: the arenas (2 frames x 88 MB) are a big part of the host heap, and a
+// full arena only flushes early (a wait, no data loss). The frame line counts those flushes, so the next log shows
+// whether 32 is enough.
+const uint32_t kUniformArena = 8u << 20, kVertexArena = 16u << 20, kStagingArena = 32u << 20;
 const uint32_t kVsConstBytes = 256 * 16, kPsConstBytes = 224 * 16;
 const int kMaxTex = 20;                       // 0..15 pixel samplers, 16..19 vertex samplers
 
@@ -657,12 +660,13 @@ void flush_wait()
     begin_cmd();
 }
 
+std::atomic<uint32_t> g_stg_flush{0};        // staging arena filled early (a flush, not an error)
 // space in one of this frame's arenas (flushes when it is full)
 uint32_t arena_put(HostBuffer Frame::*which, uint32_t Frame::*used, uint32_t cap, const void* data, uint32_t n, uint32_t align)
 {
     if (n > cap) return UINT32_MAX;
     uint32_t off = (F().*used + align - 1) & ~(align - 1);
-    if (off + n > cap) { flush_wait(); off = 0; }
+    if (off + n > cap) { if (used == &Frame::stg_used) ++g_stg_flush; flush_wait(); off = 0; }
     if (data) memcpy((F().*which).map + off, data, n);
     F().*used = off + n;
     return off;
@@ -2797,11 +2801,11 @@ void present()
     if (n == 1) rlog("[vk] first frame presented at %.1f s\n", perf_now() - g_t_init);
     if (n % 600 == 0 || n == 1)
         rlog("[vk] frame %llu: %llu draws (%llu skipped), %llu passes, %llu copies; %llu pipelines, %llu shaders, %llu variants; "
-             "%zu cached, %llu evicted\n",
+             "%zu cached, %llu evicted, %u staging flushes\n",
              (unsigned long long)n, (unsigned long long)g_stats.draws, (unsigned long long)g_stats.skipped,
              (unsigned long long)g_stats.passes, (unsigned long long)g_stats.copies, (unsigned long long)g_stats.pipelines,
              (unsigned long long)g_stats.shaders, (unsigned long long)g_stats.variants, g_pipes_fast.size(),
-             (unsigned long long)g_pipe_evicted);
+             (unsigned long long)g_pipe_evicted, g_stg_flush.exchange(0));
     if (n % 600 == 0 || n == 1)
     {
         VkDeviceSize total = 0;
