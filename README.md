@@ -87,6 +87,9 @@ of Fallout 3 GOTY (PC 1.7.0.3, patched with the Fallout Anniversary Patcher) on 
    - The launcher borrows a Pip-Boy/CRT look: rounded green bezel with corner screws, glass border, scanlines, a light
      phosphor grille and vignette. The retired **Skip intro** switch is no longer in the menu (the legacy `intro` key is
      still accepted in `megaton.ini`).
+   - **Text fields:** when the game asks you to type (your character's name at the start, renames), the Switch
+     software keyboard opens automatically. If you close it, press **Minus** to open it again. Accented letters are
+     typed without the accent (the game's keyboard has no dead keys).
 
 5. **Updating manually (fallback).** If the console is offline or you prefer DBI: download the new `fo3.nsp` from the
    [latest release](https://github.com/jose-guilherme93/megaton/releases/latest) and install it over the old one. Your
@@ -297,6 +300,9 @@ mais pesados; morte/recarregar com save pesado ainda pode travar; DLCs não veri
    - O visual do launcher imita um Pip-Boy/CRT: moldura verde arredondada com parafusos nos cantos, borda de vidro,
      scanlines, grade de fósforo suave e vinheta. O antigo **Skip intro** saiu do menu (a chave legada `intro` continua
      aceita no `megaton.ini`).
+   - **Campos de texto:** quando o jogo pedir para digitar (o nome do personagem no começo, renomear), o teclado do
+     Switch abre sozinho. Se você fechar, aperte **Minus** para abrir de novo. Letras acentuadas entram sem o acento
+     (o teclado do jogo não tem teclas mortas).
 
 5. **Atualização manual (se preferir ou estiver sem internet):** baixe o `fo3.nsp` novo da
    [última release](https://github.com/jose-guilherme93/megaton/releases/latest) e instale por cima pelo DBI. Seus saves e

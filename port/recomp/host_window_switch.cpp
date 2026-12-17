@@ -126,6 +126,51 @@ void open_audio()
 // ---- controller ------------------------------------------------------------------------------------------------------
 bool g_snap_ab_pending = false;              // armed by the menu's A/B tool, taken when it closes (the game runs again)
 
+// ---- the software keyboard for the game's text edit dialog -----------------------------------------------------------
+// Fallout 3 edits text with a keyboard: the player's name at the start of the game, and every rename through the same
+// dialog. The dialog is TextEditMenu, whose pointer the game keeps at 0x01077404 while it is up. When it appears, the
+// console's own keyboard is shown; its text goes to pal_start.cpp, which types it into the dialog's text field as key
+// events (the game's own editing: length limit, validation, display).
+uint32_t g_kbd_menu = 0;                     // the text dialog the keyboard was shown for
+bool g_kbd_shown = false;                    // ... and whether it was shown for it
+bool g_kbd_minus = false;                    // Minus edge: ask for the keyboard again
+
+void open_software_keyboard(bool pad_connected)
+{
+    fnv_host_log("[kbd] opening the software keyboard\n");
+    // The game keeps polling while the applet is up: leave the pad neutral, so no button stays held.
+    pal_gamepad_set(pad_connected, 0, 0, 0, 0, 0, 0, 0);
+    SwkbdConfig kbd;
+    Result rc = swkbdCreate(&kbd, 0);
+    if (R_FAILED(rc))
+    {
+        char m[80];
+        snprintf(m, sizeof m, "[kbd] swkbdCreate failed: %#x\n", rc);
+        fnv_host_log(m);
+        return;
+    }
+    swkbdConfigMakePresetDefault(&kbd);
+    swkbdConfigSetHeaderText(&kbd, "Enter the text");
+    swkbdConfigSetGuideText(&kbd, "It is typed into the game's text field");
+    swkbdConfigSetStringLenMax(&kbd, 64);
+    char out[512] = {};
+    rc = swkbdShow(&kbd, out, sizeof out);
+    swkbdClose(&kbd);
+    if (R_FAILED(rc))
+    {
+        char m[80];
+        snprintf(m, sizeof m, "[kbd] swkbdShow failed: %#x\n", rc);
+        fnv_host_log(m);
+        return;
+    }
+    if (!out[0])
+    {
+        fnv_host_log("[kbd] cancelled\n");
+        return;
+    }
+    pal_text_input(out);
+}
+
 void poll_pad()
 {
     padUpdate(&g_pad);
@@ -185,10 +230,27 @@ void poll_pad()
     if (k & HidNpadButton_B) b |= 0x2000;           // B -> XInput B
     if (k & HidNpadButton_X) b |= 0x4000;           // X -> XInput X
     if (k & HidNpadButton_Y) b |= 0x8000;           // Y -> XInput Y
+    // The game's text edit dialog (TextEditMenu): there Minus is the keyboard key, not XInput Back. The read needs
+    // the game's image mapped; before the game starts (the launcher-only dev build) stage is 0 and nothing is read.
+    const uint32_t menu = g_pal_boot.stage ? M32(0x01077404u) : 0;
+    if (menu) b &= ~(uint16_t)0x0020;
     HidAnalogStickState l = padGetStickPos(&g_pad, 0), r = padGetStickPos(&g_pad, 1);
     auto c = [](s32 v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); };   // both: y points up
     pal_gamepad_set(true, b, (k & HidNpadButton_ZL) ? 255 : 0, (k & HidNpadButton_ZR) ? 255 : 0, c(l.x), c(l.y), c(r.x),
                     c(r.y));
+
+    // Bring up the console's keyboard for the dialog, once per dialog. Minus opens it again (after a cancel).
+    // Nothing is done while a delivery is still being typed.
+    if (menu != g_kbd_menu) { g_kbd_menu = menu; g_kbd_shown = false; }
+    const bool minus = (k & HidNpadButton_Minus) != 0;
+    if (menu && !pal_text_busy() && (!g_kbd_shown || (minus && !g_kbd_minus)))
+    {
+        g_kbd_shown = true;
+        g_kbd_minus = true;                     // one keyboard per press: a held Minus must be released first
+        open_software_keyboard(connected);
+    }
+    else
+        g_kbd_minus = minus;
 }
 // ---- the in-game menu's data: options in megaton.ini, the telemetry bundle, screenshots -------------------------------
 std::string g_game_dir;                             // the folder with Fallout3.exe (sdmc:/switch/megaton)

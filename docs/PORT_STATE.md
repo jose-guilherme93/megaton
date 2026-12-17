@@ -415,6 +415,24 @@ seek/read/tell with data pending) drains the buffer in order on the calling thre
 worst case is the old behavior. Checked on the host (content, order, seek, tell, read-back, two files at once, plain
 files): all pass. Not yet tested on hardware.
 
+## 12x2. Software keyboard for the game's text fields (2026-12-17, not hardware-tested)
+
+Fallout 3 edits text with a keyboard, so on the Switch the character-name entry at the start (and every rename) had
+no way to type. The game has exactly one text editor: **TextEditMenu**, whose pointer it keeps at `0x01077404` while
+the dialog is up (`FUN_0068cc10` at `0x0068cc10` creates it; `0x0053e240`, the "Player Name Entry Menu" path, calls it
+through `FUN_0066a590`). Its text field is `TextEditMenu + 0x34` (both `0x0068ce20` and `0x0068cbb0` read it there).
+
+`host_window_switch.cpp` now opens the console's software keyboard (`swkbd` from libnx) while that dialog is up
+(Minus opens it again after a cancel), and `pal_start.cpp` types its text into the field as the same DirectInput key
+events a physical keyboard would send, one event per input poll: Home and Delete clear the old text, then each
+character is pressed through the game's own key table (`0x00be91f0`, US layout; accented letters are folded to their
+base letter). The game's own length limit, validation and display update stay in charge, and keys are released if the
+dialog closes mid-typing.
+
+Not tested on hardware. Pending checks: the name entry at the start of the game; cancel and Minus reopen; uppercase,
+digits and symbols; accented names; no key left held when the dialog closes mid-typing. The desktop/web hosts have no
+keyboard source yet (the function lives in the Switch host).
+
 ## 12w. The mist over water (open, 2026-12-17)
 
 Over a puddle (and the water by Megaton's caravan traders) the fog has an extra texture layer that jumps side to

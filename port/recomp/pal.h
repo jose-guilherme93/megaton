@@ -28,6 +28,10 @@ void fnv_memmgr_trace(bool on);
 uint32_t fnv_memmgr_live();                                      // live blocks in the replaced allocator
 void pal_input_key(int dik, bool down);                         // host input: DIK_* scan code
 void pal_input_mouse(int dx, int dy, int dz, int button, bool down);   // button -1: movement only
+// text from the console's software keyboard (host_window_switch.cpp), typed into the game's text field on the game
+// thread one key event per input poll (pal_start.cpp)
+void pal_text_input(const char* utf8);
+bool pal_text_busy();                   // its key events are still being delivered
 // pal_user.cpp: the host's gamepad, as XInput controller 0 (XINPUT_GAMEPAD_* buttons, triggers 0..255, sticks y up)
 void pal_gamepad_set(bool connected, uint16_t buttons, uint8_t left_trigger, uint8_t right_trigger, int16_t lx, int16_t ly,
                      int16_t rx, int16_t ry);

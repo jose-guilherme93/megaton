@@ -27,9 +27,11 @@
 // answers "Item 'VCG01' not found" for names (checked in this build). Form IDs come from FalloutNV.esm.
 #include "pal.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include <atomic>
 #include <chrono>
 #include <deque>
 #include <mutex>
@@ -127,6 +129,174 @@ void run_line(FnvCpu& s, const char* line)
     fnv_gfree(t);
     fnv_host_log((std::string("[start] ") + line + "\n").c_str());
 }
+
+// ---- text from the software keyboard ------------------------------------------------------------------------------
+// The Switch host opens the console's keyboard while the game's text edit dialog is up (TextEditMenu* at 0x01077404,
+// host_window_switch.cpp) and hands the text here. It is delivered as the key events a physical keyboard would send,
+// one event per input poll, so the game's own text field does the editing: its length limit, its validation and its
+// display update all stay in the game. The field is TextEditMenu::m_editor at +0x34 (0x0068cbb0 and 0x0068ce20 read it
+// there); Home and Delete clear it first, so the keyboard's text replaces the old one.
+std::mutex g_text_mx;
+std::string g_text_result;              // the keyboard's text, waiting for the game thread
+bool g_text_ready = false;
+std::atomic<bool> g_text_busy{false};    // it is being delivered (or waits for the next poll)
+
+struct TextStep { uint8_t dik; bool down; };
+std::deque<TextStep> g_text_steps;
+bool g_text_held[256];                  // keys this delivery pressed and has not released yet
+
+struct CharKey { uint8_t dik; bool shift; };
+
+// One code point of the keyboard's UTF-8 text (a broken sequence reads as '?').
+uint32_t utf8_next(const std::string& t, size_t& i)
+{
+    const unsigned char c = (unsigned char)t[i++];
+    int more = c < 0x80 ? 0 : (c >> 5) == 6 ? 1 : (c >> 4) == 14 ? 2 : (c >> 3) == 30 ? 3 : -1;
+    if (more < 0) return '?';
+    uint32_t cp = more == 0 ? c : c & (0x3f >> more);
+    for (int n = 0; n < more; ++n)
+    {
+        if (i >= t.size() || ((unsigned char)t[i] & 0xc0) != 0x80) return '?';
+        cp = (cp << 6) | ((unsigned char)t[i++] & 0x3f);
+    }
+    return cp;
+}
+
+// Latin letters and punctuation with diacritics become their plain ASCII base: the game's text field takes
+// single-byte characters and the US key table has no dead keys, so "João" can only be typed as "Joao".
+char fold_latin(uint32_t cp)
+{
+    switch (cp)
+    {
+    case 0xC0: case 0xC1: case 0xC2: case 0xC3: case 0xC4: case 0xC5: case 0x100: case 0x102: case 0x104: return 'a';
+    case 0xC7: case 0x106: case 0x10C: return 'c';
+    case 0xC8: case 0xC9: case 0xCA: case 0xCB: case 0x112: case 0x11A: return 'e';
+    case 0xCC: case 0xCD: case 0xCE: case 0xCF: return 'i';
+    case 0xD1: case 0x143: return 'n';
+    case 0xD2: case 0xD3: case 0xD4: case 0xD5: case 0xD6: case 0xD8: case 0x14C: return 'o';
+    case 0xD9: case 0xDA: case 0xDB: case 0xDC: case 0x16A: return 'u';
+    case 0xDD: case 0x178: return 'y';
+    case 0xDF: return 's';
+    case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE4: case 0xE5: case 0x101: case 0x103: case 0x105: return 'a';
+    case 0xE7: case 0x107: case 0x10D: return 'c';
+    case 0xE8: case 0xE9: case 0xEA: case 0xEB: case 0x113: case 0x11B: return 'e';
+    case 0xEC: case 0xED: case 0xEE: case 0xEF: return 'i';
+    case 0xF1: case 0x144: return 'n';
+    case 0xF2: case 0xF3: case 0xF4: case 0xF5: case 0xF6: case 0xF8: case 0x14D: return 'o';
+    case 0xF9: case 0xFA: case 0xFB: case 0xFC: case 0x16B: return 'u';
+    case 0xFD: case 0xFF: return 'y';
+    case 0x2018: case 0x2019: return '\'';
+    case 0x201C: case 0x201D: return '"';
+    case 0x2013: case 0x2014: return '-';
+    default: return 0;
+    }
+}
+
+// The printable characters of the US QWERTY layout, the game's default keyboard table (0x00be91f0): a key and
+// whether Shift is needed for it.
+CharKey key_for_char(char c)
+{
+    static const struct { char plain, shifted; uint8_t dik; } kMap[] = {
+        {'1', '!', 0x02}, {'2', '@', 0x03}, {'3', '#', 0x04}, {'4', '$', 0x05}, {'5', '%', 0x06},
+        {'6', '^', 0x07}, {'7', '&', 0x08}, {'8', '*', 0x09}, {'9', '(', 0x0A}, {'0', ')', 0x0B},
+        {'-', '_', 0x0C}, {'=', '+', 0x0D},
+        {'q', 'Q', 0x10}, {'w', 'W', 0x11}, {'e', 'E', 0x12}, {'r', 'R', 0x13}, {'t', 'T', 0x14},
+        {'y', 'Y', 0x15}, {'u', 'U', 0x16}, {'i', 'I', 0x17}, {'o', 'O', 0x18}, {'p', 'P', 0x19},
+        {'[', '{', 0x1A}, {']', '}', 0x1B},
+        {'a', 'A', 0x1E}, {'s', 'S', 0x1F}, {'d', 'D', 0x20}, {'f', 'F', 0x21}, {'g', 'G', 0x22},
+        {'h', 'H', 0x23}, {'j', 'J', 0x24}, {'k', 'K', 0x25}, {'l', 'L', 0x26}, {';', ':', 0x27},
+        {'\'', '"', 0x28}, {'`', '~', 0x29}, {'\\', '|', 0x2B},
+        {'z', 'Z', 0x2C}, {'x', 'X', 0x2D}, {'c', 'C', 0x2E}, {'v', 'V', 0x2F}, {'b', 'B', 0x30},
+        {'n', 'N', 0x31}, {'m', 'M', 0x32}, {',', '<', 0x33}, {'.', '>', 0x34}, {'/', '?', 0x35},
+        {' ', ' ', 0x39},
+    };
+    for (const auto& r : kMap)
+    {
+        if (c == r.plain) return {r.dik, false};
+        if (c == r.shifted) return {r.dik, true};
+    }
+    return {0, false};
+}
+
+void text_queue(uint32_t menu, const std::string& text)
+{
+    const uint32_t field = menu + 0x34;                  // TextEditMenu::m_editor
+    if (!M8(field + 0x21))                               // not editing: the keys would reach the menu instead
+    {
+        fnv_host_log("[kbd] the text field is not active, dropping the text\n");
+        g_text_busy = false;
+        return;
+    }
+    uint32_t len = M16(field + 4);
+    const uint32_t data = M32(field);
+    if (len == 0xffff && data) len = (uint32_t)strlen(gstr(data));
+    if (len > 64) len = 64;                              // a torn read must not queue thousands of keys
+    auto add = [](uint8_t dik, bool down) { g_text_steps.push_back({dik, down}); };
+    add(0xC7, true); add(0xC7, false);                   // Home
+    for (uint32_t i = 0; i < len; ++i) { add(0xD3, true); add(0xD3, false); }   // Delete the old text
+    bool shift = false;
+    std::string skipped;
+    for (size_t i = 0; i < text.size();)
+    {
+        const uint32_t cp = utf8_next(text, i);
+        const char ch = cp < 0x80 ? (char)cp : fold_latin(cp);
+        const CharKey k = ch ? key_for_char(ch) : CharKey{0, false};
+        if (!k.dik) { if (skipped.size() < 16) skipped += '?'; continue; }
+        if (k.shift != shift) { add(0x2A, k.shift); shift = k.shift; }   // Shift around the key it modifies
+        add(k.dik, true); add(k.dik, false);
+    }
+    if (shift) add(0x2A, false);
+    g_text_busy = true;
+    char m[192];
+    snprintf(m, sizeof m, "[kbd] typing \"%.80s\" into the text field (%u old characters)%s%s\n", text.c_str(), len,
+             skipped.empty() ? "" : ", cannot type: ", skipped.c_str());
+    fnv_host_log(m);
+}
+
+// one key event per poll, from the keyboard's GetDeviceState (the main thread)
+void text_poll()
+{
+    const uint32_t menu = M32(0x01077404u);              // TextEditMenu* while the game asks for text
+    if (!menu)
+    {
+        bool busy = !g_text_steps.empty();
+        for (int i = 0; i < 256; ++i)
+            if (g_text_held[i]) { pal_input_key(i, false); g_text_held[i] = false; busy = true; }
+        g_text_steps.clear();
+        {
+            std::lock_guard<std::mutex> lk(g_text_mx);
+            if (g_text_ready) { g_text_ready = false; busy = true; }
+        }
+        if (busy)
+        {
+            g_text_busy = false;
+            fnv_host_log("[kbd] text delivery stopped: the dialog closed\n");
+        }
+        return;
+    }
+    if (g_text_steps.empty())
+    {
+        std::string text;
+        {
+            std::lock_guard<std::mutex> lk(g_text_mx);
+            if (!g_text_ready) return;
+            text = g_text_result;
+            g_text_ready = false;
+        }
+        text_queue(menu, text);
+        if (g_text_steps.empty()) return;                // the field was not active (text_queue said so)
+    }
+    const TextStep st = g_text_steps.front();
+    g_text_steps.pop_front();
+    g_text_held[st.dik] = st.down;
+    pal_input_key(st.dik, st.down);
+    if (g_text_steps.empty())
+    {
+        bool held = false;
+        for (int i = 0; i < 256; ++i) held = held || g_text_held[i];
+        if (!held) g_text_busy = false;
+    }
+}
 } // namespace
 
 std::mutex g_queue_mx;
@@ -147,9 +317,20 @@ void pal_console_line(const char* line)
     g_queue.push_back(line);
 }
 
+// the software keyboard's text (host_window_switch.cpp), delivered by pal_start_tick
+void pal_text_input(const char* utf8)
+{
+    std::lock_guard<std::mutex> lk(g_text_mx);
+    g_text_result = utf8 ? utf8 : "";
+    g_text_ready = true;
+    g_text_busy = true;                 // cleared by text_poll once the dialog has the text
+}
+bool pal_text_busy() { return g_text_busy; }
+
 // called from the keyboard's GetDeviceState: the main thread, once per input poll
 void pal_start_tick(FnvCpu& s)
 {
+    text_poll();
     for (;;)
     {
         std::string line;
