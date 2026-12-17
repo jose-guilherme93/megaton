@@ -124,6 +124,8 @@ void open_audio()
 }
 
 // ---- controller ------------------------------------------------------------------------------------------------------
+bool g_snap_ab_pending = false;              // armed by the menu's A/B tool, taken when it closes (the game runs again)
+
 void poll_pad()
 {
     padUpdate(&g_pad);
@@ -135,9 +137,36 @@ void poll_pad()
         mp = MegatonPad{(k & HidNpadButton_Up) != 0,    (k & HidNpadButton_Down) != 0, (k & HidNpadButton_Left) != 0,
                         (k & HidNpadButton_Right) != 0, (k & HidNpadButton_A) != 0,    (k & HidNpadButton_B) != 0,
                         (k & HidNpadButton_Plus) != 0,  (k & HidNpadButton_L) != 0,    (k & HidNpadButton_R) != 0};
+    // The launcher freezes the game while it is open, with the game's own pause: a short START (Plus) press when it
+    // opens and again when it closes. And B closes the launcher but is also the Pip-Boy button, so the closing press
+    // must not reach the game: input stays neutral until the buttons are released (or 300 ms pass).
+    static int pause_taps = 0, closed_hold = 0;
+    const bool was_open = megaton_open();
     megaton_input(mp);
-    if (megaton_open() || !connected)
+    const bool is_open = megaton_open();
+    if (is_open != was_open)
     {
+        pause_taps = 20;                               // ~100 ms, one game frame surely sees it
+        if (!is_open)
+        {
+            closed_hold = 60;
+            if (g_snap_ab_pending)
+            {
+                g_snap_ab_pending = false;
+                rvk_snap_pair(rvk_present_count(), 30);   // two pictures of the same viewpoint, 1 s apart
+            }
+        }
+    }
+    if (!k) closed_hold = 0;
+    if (pause_taps > 0)
+    {
+        --pause_taps;
+        pal_gamepad_set(connected, 0x0010, 0, 0, 0, 0, 0, 0);   // XInput START
+        return;
+    }
+    if (is_open || closed_hold > 0)
+    {
+        if (closed_hold > 0) --closed_hold;
         pal_gamepad_set(connected, 0, 0, 0, 0, 0, 0, 0);
         return;
     }
@@ -301,6 +330,19 @@ void mark_scene()
     megaton_status((std::string(perf_log_on() ? "scene marked: " : "scene mark needs perf_log=1: ") + label).c_str());
 }
 
+// Debug A/B in the launcher: two snapshots 1 s apart (30 frames) from the same viewpoint, written to screenshots/ as
+// frame_NNNN.png. Same camera means a pixel diff of the two pictures isolates what animates (the water mist, say).
+void snap_ab()
+{
+    const std::string sd = g_game_dir + "/screenshots";
+    mkdir(sd.c_str(), 0777);
+    setenv("FNV_SNAP_DIR", sd.c_str(), 1);
+    // While the launcher is open the game is paused, and the pause camera orbits: the two pictures would be of
+    // different viewpoints. So the pair is taken after the launcher closes, 1 s apart, while the player stands still.
+    g_snap_ab_pending = true;
+    megaton_status("A/B armed: close the menu and stand still, the two snapshots follow 1 s apart");
+}
+
 int g_shot_no = 0;
 void take_screenshot()
 {
@@ -411,7 +453,8 @@ void load_settings()
         {"crash_log", "# crash_log: on (default) flushes megaton.log to the card every frame, so if the game crashes the log\n"
                       "#   keeps the final moments (and any GPU-fault detail) instead of losing the last second. off keeps\n"
                       "#   the once-a-second flush (a few fewer card writes); turn off only once crashes are sorted.\ncrash_log=on\n"},
-        {"fps_limit", "# fps_limit: 0, 30 or 60. Default 30: the port is tuned for a flat 30 fps (33 ms frames); 0 lets\n"
+        {"fps_limit", "# fps_limit: 0 or 30, 35, 40, 45, 50, 55, 60 (the in-game menu cycles them). Default 30: the port\n"
+                      "#   is tuned for a flat 30 fps (33 ms frames); 0 lets\n"
                       "#   the frame rate swing between 25 and 60 and saves nothing. Also in the in-game menu.\nfps_limit=30\n"},
         {"mem_guard", "# mem_guard: 1 turns on the allocator's use-after-free detector (fills freed blocks with a trap and\n"
                       "#   keeps a 32 MB quarantine, and records the allocation site of every block: useful for diagnostics,\n"
@@ -512,7 +555,9 @@ void load_settings()
         "fBlockLoadDistance:TerrainManager=125000;fSplitDistanceMult:TerrainManager=1.5;"
         "fHighBlockLoadDistanceLow:TerrainManager=20000;b30GrassVS:Grass=1;fGrassStartFadeDistance:Grass=7000;"
         "bDoDepthOfField:Imagespace=1;iRadialBlurLevel:Imagespace=2;bUseWaterRefractions:Water=1;"
-        "bUseWaterReflections:Water=1;bUseWaterReflectionBlur:Water=1;bUseWaterDisplacements:Water=1;"
+        // water displacement stays off: its simulated normal-map ripples shift over the water surface on the D3D9
+        // path (the flickering puddles, also next to Megaton's caravan)
+        "bUseWaterReflections:Water=1;bUseWaterReflectionBlur:Water=1;bUseWaterDisplacements:Water=0;"
         "bUseWaterDepth:Water=1;iWaterReflectWidth:Water=1024;iWaterReflectHeight:Water=1024;iWaterBlurAmount:Water=4;"
         "bAutoWaterSilhouetteReflections:Water=0;bForceHighDetailReflections:Water=1;bDoHighDynamicRange:BlurShaderHDR=1";
     static const char* const kThreads =
@@ -527,8 +572,10 @@ void load_settings()
     reduce(perf_shadows, "bDrawShadows:Display=0;iActorShadowCountInt:Display=0;iActorShadowCountExt:Display=0");
     reduce(perf_grass, "fGrassStartFadeDistance:Grass=0");
     reduce(perf_decals, "iMaxDecalsPerFrame:Display=0");
-    reduce(perf_water, "bUseWaterRefractions:Water=0;bUseWaterReflections:Water=0;bUseWaterDepth:Water=0;"
-                       "bUseWaterDisplacements:Water=0;bUseWaterReflectionBlur:Water=0");
+    // the shader itself too: its animated normal map is what keeps moving when only the effects are off
+    reduce(perf_water, "bUseWaterShader:Water=0;bUseWaterRefractions:Water=0;bUseWaterReflections:Water=0;"
+                       "bUseWaterDepth:Water=0;bUseWaterDisplacements:Water=0;bUseWaterReflectionBlur:Water=0;"
+                       "bUseWaterLOD:Water=0;bUsePerWorldSpaceWaterNoise:Water=0;bUseWaterHiRes:Water=0");
     reduce(perf_hdr, "bDoHighDynamicRange:BlurShaderHDR=0");
     reduce(perf_lod, "fBlockLoadDistance:TerrainManager=60000;fBlockLoadDistanceLow:TerrainManager=30000;"
                      "fHighBlockLoadDistanceLow:TerrainManager=15000;fTreeLoadDistance:TerrainManager=15000;"
@@ -801,7 +848,7 @@ static void init_menu_host()
     ver += "  SWITCH 1";
     static std::string g_menu_version;
     g_menu_version = ver;
-    static const MegatonHost menu_host{settings_get, settings_set, save_telemetry, take_screenshot, mark_scene, quit_to_home,
+    static const MegatonHost menu_host{settings_get, settings_set, save_telemetry, take_screenshot, mark_scene, snap_ab, quit_to_home,
                                        megaton_update_action, megaton_update_get, "MEGATON",
                                        g_menu_version.c_str()};
     perf_log_meta("version", g_menu_version.c_str());

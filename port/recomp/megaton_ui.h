@@ -34,6 +34,7 @@ struct MegatonHost
     void (*save_telemetry)();
     void (*screenshot)();
     void (*mark_scene)();                  // a mark in the structured perf log (megaton_perf.h)
+    void (*snap_ab)();                     // two debug snapshots 1 s apart from the same viewpoint
     void (*quit)();
     // self-update: one action button and a snapshot of its state
     void (*update_action)();

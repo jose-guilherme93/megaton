@@ -344,6 +344,7 @@ enum Item
     kPerfHdr,
     kPerfLod,
     kPerfActors,
+    kClock,
     kStats,
     kStatsFps,
     kStatsFrame,
@@ -355,22 +356,26 @@ enum Item
     kScreenshot,
     kTelemetry,
     kMark,
+    kSnapAB,
     kCount
 };
 const char* const kLabels[kCount] = {
     "RESUME GAME",    "UPDATE NSP",     "QUIT TO HOME MENU", "GRAPHICS PRESET", "FRAME LIMIT",    "ANTIALIASING",
     "SHADOWS OFF",    "GRASS OFF",      "DECALS OFF",        "WATER OFF",       "HDR OFF",        "SHORT LOD",
-    "NEAR ACTORS",    "STATS OVERLAY",  "FPS",               "FRAME TIME",      "GPU TIME",       "MEMORY",
+    "NEAR ACTORS",    "CLOCK PROFILE",  "STATS OVERLAY",     "FPS",             "FRAME TIME",     "GPU TIME",
+    "MEMORY",
     "CLOCKS",         "SHADERS",        "DISPLAY",           "TAKE SCREENSHOT", "SAVE TELEMETRY", "MARK SCENE",
+    "SNAP A/B (1 S)",
 };
 
 static const Item kGameItems[] = {kResume, kUpdate, kQuit};
 static const Item kGraphicsItems[] = {kGraphics, kLimit, kAA};
 // The performance reductions: each one is an extra INI override on top of the preset, applied at the next start.
-static const Item kPerfItems[] = {kPerfShadow, kPerfGrass, kPerfDecal, kPerfWater, kPerfHdr, kPerfLod, kPerfActors};
-static const Item kTelemetryClosed[] = {kStats, kScreenshot, kMark, kTelemetry};
+static const Item kPerfItems[] = {kPerfShadow, kPerfGrass, kPerfDecal, kPerfWater, kPerfHdr, kPerfLod, kPerfActors,
+                                  kClock};
+static const Item kTelemetryClosed[] = {kStats, kScreenshot, kMark, kSnapAB, kTelemetry};
 static const Item kTelemetryOpen[] = {kStats,  kStatsFps,  kStatsFrame, kStatsGpu, kStatsMem,
-                                      kStatsClocks, kStatsShaders, kStatsDisplay, kScreenshot, kMark, kTelemetry};
+                                      kStatsClocks, kStatsShaders, kStatsDisplay, kScreenshot, kMark, kSnapAB, kTelemetry};
 
 struct StatChild
 {
@@ -529,6 +534,7 @@ std::string value_of(Item item)
         const std::string v = setting("fps_limit");
         return v.empty() || v == "0" ? "OFF" : v;
     }
+    if (item == kClock) return atoi(setting("gpu_mhz").c_str()) >= 900 ? "BOOST" : "STOCK";
     if (item == kAA)
     {
         const std::string v = setting("aa");
@@ -585,14 +591,23 @@ void change_item(int dir)
     }
     else if (item == kLimit)
     {
+        // 0, 30, 35, ... 60: every step a rate the game can be held at
+        static const char* const rates[] = {"0", "30", "35", "40", "45", "50", "55", "60"};
         const std::string cur = setting("fps_limit");
-        const char* next;
-        if (dir < 0)
-            next = cur == "0" ? "60" : cur == "60" ? "30" : "0";
-        else
-            next = (cur.empty() || cur == "0") ? "30" : cur == "30" ? "60" : "0";
+        int at = 0;
+        for (int i = 0; i < 8; ++i)
+            if (cur == rates[i]) at = i;
+        at = (at + (dir < 0 ? 7 : 1)) % 8;
+        const char* next = rates[at];
         set_setting("fps_limit", next);
         status(!strcmp(next, "0") ? "frame limit off" : std::string("frame limit ") + next + " fps");
+    }
+    else if (item == kClock)
+    {
+        const bool boost = atoi(setting("gpu_mhz").c_str()) >= 900;
+        set_setting("gpu_mhz", boost ? "0" : "921");
+        set_setting("emc_mhz", boost ? "0" : "1600");
+        status(boost ? "clock profile: STOCK (next start)" : "clock profile: BOOST 921/1600 MHz (next start)");
     }
     else if (item == kAA)
     {
@@ -651,6 +666,7 @@ void do_action()
         case kPerfHdr:
         case kPerfLod:
         case kPerfActors:
+        case kClock:
         case kStats:
         case kStatsFps:
         case kStatsFrame:
@@ -664,6 +680,9 @@ void do_action()
             break;
         case kMark:
             if (g_host.mark_scene) g_host.mark_scene();
+            break;
+        case kSnapAB:
+            if (g_host.snap_ab) g_host.snap_ab();
             break;
         case kTelemetry:
             if (g_host.save_telemetry) g_host.save_telemetry();
@@ -899,9 +918,9 @@ void draw_menu()
                 const int vw = text_width(2, v.c_str());
                 draw_text(px, W, H, W - 46 - vw, y, 2, vc, v.c_str());
             }
-            else if (it == kQuit || it == kScreenshot || it == kTelemetry || it == kMark)
+            else if (it == kQuit || it == kScreenshot || it == kTelemetry || it == kMark || it == kSnapAB)
             {
-                const char* hint = it == kQuit ? "A: EXIT" : it == kScreenshot ? "A: RUN" : it == kMark ? "A: MARK" : "A: SAVE";
+                const char* hint = it == kQuit ? "A: EXIT" : it == kScreenshot || it == kSnapAB ? "A: RUN" : it == kMark ? "A: MARK" : "A: SAVE";
                 const int hw = text_width(2, hint);
                 draw_text(px, W, H, W - 46 - hw, y, 2, sel ? kInk : kPhosDim, hint);
             }
