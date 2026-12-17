@@ -435,7 +435,8 @@ bool update_banner_visible()
     // Only a release worth acting on: an offline console or a failed check is not the player's business (the check
     // retries quietly when the menu opens). An install in progress or done stays visible.
     return g_update.state == MEGATON_UPDATE_AVAILABLE || g_update.state == MEGATON_UPDATE_DOWNLOADING ||
-           g_update.state == MEGATON_UPDATE_INSTALLING || g_update.state == MEGATON_UPDATE_DONE;
+           g_update.state == MEGATON_UPDATE_INSTALLING || g_update.state == MEGATON_UPDATE_DONE ||
+           g_update.state == MEGATON_UPDATE_ERROR;      // a failure must be visible: A retries
 }
 
 std::string setting(const char* key)
@@ -542,7 +543,8 @@ std::string value_of(Item item)
             case MEGATON_UPDATE_INSTALLING:
                 snprintf(b, sizeof b, "INSTALLING %d%%", g_update.progress);
                 return b;
-            case MEGATON_UPDATE_DONE: return "RESTART TO APPLY";
+            case MEGATON_UPDATE_DONE: return "RELAUNCH TO APPLY";
+            case MEGATON_UPDATE_ERROR: return "FAILED - A: RETRY";
             default: return "";
         }
     }
@@ -801,20 +803,20 @@ void draw_menu()
             case MEGATON_UPDATE_DOWNLOADING:
                 edge = kPhos;
                 progress = g_update.progress;
-                snprintf(text, sizeof text, "DOWNLOADING UPDATE %s  %d%% - KEEP THE CONSOLE ON", tag.c_str(),
+                snprintf(text, sizeof text, "1/2 DOWNLOADING UPDATE %s  %d%% - KEEP THE CONSOLE ON", tag.c_str(),
                          g_update.progress);
                 break;
             case MEGATON_UPDATE_INSTALLING:
                 edge = kPhos;
                 progress = g_update.progress;
-                snprintf(text, sizeof text, "INSTALLING UPDATE %s  %d%% - DO NOT TURN OFF", tag.c_str(),
+                snprintf(text, sizeof text, "2/2 INSTALLING UPDATE %s  %d%% - DO NOT TURN OFF", tag.c_str(),
                          g_update.progress);
                 break;
             case MEGATON_UPDATE_DONE:
                 edge = kPhosHi;
                 fillc = kPhos;
                 fg = kInk;
-                snprintf(text, sizeof text, "UPDATE %s INSTALLED - PRESS A TO RESTART", tag.c_str());
+                snprintf(text, sizeof text, "UPDATE %s INSTALLED - PRESS A TO RELAUNCH MEGATON", tag.c_str());
                 break;
             default:
                 edge = kErr;

@@ -37,6 +37,8 @@ std::mutex g_mx;
 MegatonUpdateInfo g_info;
 std::string g_dir;
 std::string g_url;
+uint64_t g_size = 0;            // the release asset's size (check, resume and final check)
+uint64_t g_resume_from = 0;     // bytes already on the card, for the download progress
 std::atomic<bool> g_busy{false};
 bool g_net_init = false;
 
@@ -312,6 +314,7 @@ void do_check(int wait_ms)
         std::lock_guard<std::mutex> lk(g_mx);
         snprintf(g_info.latest, sizeof g_info.latest, "%s", tag.c_str());
         g_url = url;
+        g_size = size;
     }
     char m[160];
     if (newer)
@@ -709,6 +712,16 @@ bool install_nsp(const std::string& path, std::string& err)
     std::vector<uint8_t> buf(kChunk);
     for (UpdateNca& n : ncas)
     {
+        // Already on the card (a past attempt registered it, or the same NCA is installed): keep it. Registering a
+        // content id that exists fails, which is what stopped the update after a partial install.
+        bool has = false;
+        if (R_SUCCEEDED(ncmContentStorageHas(&cs, &has, &n.id)) && has)
+        {
+            n.registered = true;
+            copied += n.entry.size;
+            set_progress(MEGATON_UPDATE_INSTALLING, std::min(92, 75 + (int)(copied * 17 / (total_bytes ? total_bytes : 1))));
+            continue;
+        }
         Result rc = ncmContentStorageGeneratePlaceHolderId(&cs, &n.ph);
         if (R_FAILED(rc)) { err = "generate placeholder failed"; close_all(); return false; }
         rc = ncmContentStorageCreatePlaceHolder(&cs, &n.id, &n.ph, (s64)n.entry.size);
@@ -733,10 +746,21 @@ bool install_nsp(const std::string& path, std::string& err)
     }
 
     // 2. register every NCA
-    for (UpdateNca& n : ncas)
+    for (size_t i = 0; i < ncas.size(); ++i)
     {
+        UpdateNca& n = ncas[i];
+        if (n.registered) continue;
         const Result rc = ncmContentStorageRegister(&cs, &n.id, &n.ph);
-        if (R_FAILED(rc)) { err = "register nca failed"; close_all(); return false; }
+        if (R_FAILED(rc))
+        {
+            bool has = false;               // a concurrent/earlier install may have put it there
+            if (R_SUCCEEDED(ncmContentStorageHas(&cs, &has, &n.id)) && has) { n.registered = true; continue; }
+            char b[96];
+            snprintf(b, sizeof b, "register nca failed: %#x (nca %u)", rc, (unsigned)i);
+            err = b;
+            close_all();
+            return false;
+        }
         n.registered = true;
     }
     set_progress(MEGATON_UPDATE_INSTALLING, 93);
@@ -896,9 +920,12 @@ int download_progress_cb(void* userdata, curl_off_t dltotal, curl_off_t dlnow, c
     (void)userdata;
     if (dltotal > 0)
     {
-        int pct = (int)(dlnow * 75 / dltotal);
+        // a resumed transfer reports only what is left: add what is already on the card. The download has its own
+        // 0-100 bar; the install starts a second one (the banner restarts the bar when the phase changes).
+        const uint64_t total = g_resume_from + (uint64_t)dltotal, done = g_resume_from + (uint64_t)dlnow;
+        int pct = total ? (int)(done * 100 / total) : 0;
         if (pct < 0) pct = 0;
-        if (pct > 75) pct = 75;
+        if (pct > 100) pct = 100;
         set_progress(MEGATON_UPDATE_DOWNLOADING, pct);
     }
     return 0;
@@ -923,88 +950,121 @@ void install_thread(void*)
         ~PlaybackGuard() { appletSetMediaPlaybackState(false); }
     } playback_guard;
     std::string url, tag;
+    uint64_t expected = 0;
     {
         std::lock_guard<std::mutex> lk(g_mx);
         url = g_url;
         tag = g_info.latest;
+        expected = g_size;
     }
     const std::string updir = g_dir + "/update";
     const std::string final_path = updir + "/fo3.nsp";
     const std::string part_path = final_path + ".part";
     mkdir_p(updir);
-    remove(part_path.c_str());
-    remove(final_path.c_str());
 
-    set_info(MEGATON_UPDATE_DOWNLOADING, 0, nullptr, "downloading update nsp");
-    CURL* c = curl_easy_init();
-    if (!c)
+    auto file_size = [](const std::string& path) -> uint64_t {
+        FILE* f = fopen(path.c_str(), "rb");
+        if (!f) return 0;
+        fseeko(f, 0, SEEK_END);
+        const uint64_t n = (uint64_t)ftello(f);
+        fclose(f);
+        return n;
+    };
+    auto valid_nsp = [](const std::string& path, uint64_t* size) -> bool {
+        FILE* f = fopen(path.c_str(), "rb");
+        if (!f) return false;
+        fseeko(f, 0, SEEK_END);
+        *size = (uint64_t)ftello(f);
+        fseeko(f, 0, SEEK_SET);
+        char magic[4] = {};
+        const bool ok = fread(magic, 1, 4, f) == 4 && !memcmp(magic, "PFS0", 4);
+        fclose(f);
+        return ok && *size >= (1u << 20);
+    };
+
+    // A finished download from a past attempt is installed directly; a complete .part is promoted to it.
+    uint64_t nsp_size = 0;
+    bool have_nsp = valid_nsp(final_path, &nsp_size) && (!expected || nsp_size == expected);
+    if (!have_nsp && valid_nsp(part_path, &nsp_size) && expected && nsp_size == expected)
     {
-        set_info(MEGATON_UPDATE_ERROR, 0, nullptr, "download failed: curl init");
-        g_busy = false;
-        return;
+        remove(final_path.c_str());
+        have_nsp = rename(part_path.c_str(), final_path.c_str()) == 0;
     }
-    FILE* out = fopen(part_path.c_str(), "wb");
-    if (!out)
+    if (!have_nsp && file_size(final_path)) remove(final_path.c_str());
+
+    if (!have_nsp)
     {
-        curl_easy_cleanup(c);
-        set_info(MEGATON_UPDATE_ERROR, 0, nullptr, "download failed: cannot write to SD card");
-        g_busy = false;
-        return;
+        uint64_t have = file_size(part_path);
+        if (expected && have >= expected) { remove(part_path.c_str()); have = 0; }
+        g_resume_from = have;
+        if (have) ulog("resuming the update download at %llu bytes", (unsigned long long)have);
+        set_info(MEGATON_UPDATE_DOWNLOADING, expected ? (int)(have * 100 / expected) : 0, nullptr,
+                 have ? "resuming update download" : "downloading update nsp");
+        for (int attempt = 0; attempt < 3; ++attempt)
+        {
+            CURL* c = curl_easy_init();
+            if (!c) { set_info(MEGATON_UPDATE_ERROR, 0, nullptr, "download failed: curl init"); g_busy = false; return; }
+            FILE* out = fopen(part_path.c_str(), have ? "ab" : "wb");
+            if (!out)
+            {
+                curl_easy_cleanup(c);
+                set_info(MEGATON_UPDATE_ERROR, 0, nullptr, "download failed: cannot write to SD card");
+                g_busy = false;
+                return;
+            }
+            curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+            curl_easy_setopt(c, CURLOPT_USERAGENT, "Megaton-Switch-Updater");
+            curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+            curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
+            curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1024L);
+            curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 30L);
+            curl_easy_setopt(c, CURLOPT_FAILONERROR, 1L);
+            curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, write_to_file);
+            curl_easy_setopt(c, CURLOPT_WRITEDATA, out);
+            curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
+            curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, download_progress_cb);
+            if (have) curl_easy_setopt(c, CURLOPT_RESUME_FROM_LARGE, (curl_off_t)have);
+            const CURLcode res = curl_easy_perform(c);
+            long http = 0;
+            curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &http);
+            curl_easy_cleanup(c);
+            fflush(out);
+            fclose(out);
+            if (res == CURLE_OK && (!expected || file_size(part_path) == expected)) break;
+            // a server that ignores the range answers 200 with the whole file: the partial data is then wrong
+            if (have && http == 200) { remove(part_path.c_str()); have = 0; }
+            else have = file_size(part_path);
+            g_resume_from = have;
+            char m[160];
+            snprintf(m, sizeof m, "download attempt %d failed: %s (http %ld, %llu bytes kept)", attempt + 1,
+                     curl_easy_strerror(res), http, (unsigned long long)have);
+            ulog("%s", m);
+            set_info(MEGATON_UPDATE_DOWNLOADING, expected ? (int)(have * 100 / expected) : 0, nullptr, m);
+            if (attempt == 2)
+            {
+                set_info(MEGATON_UPDATE_ERROR, 0, nullptr, "download failed; A retries from where it stopped");
+                g_busy = false;
+                return;
+            }
+        }
+        // sanity: must be a PFS0 NSP of the expected size
+        uint64_t sz = 0;
+        if (!valid_nsp(part_path, &sz) || (expected && sz != expected))
+        {
+            set_info(MEGATON_UPDATE_ERROR, 0, nullptr, "download is not a valid Megaton nsp; A retries");
+            g_busy = false;
+            return;
+        }
+        remove(final_path.c_str());
+        if (rename(part_path.c_str(), final_path.c_str()) != 0)
+        {
+            set_info(MEGATON_UPDATE_ERROR, 0, nullptr, "cannot save update nsp on SD card");
+            g_busy = false;
+            return;
+        }
     }
-    curl_easy_setopt(c, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(c, CURLOPT_USERAGENT, "Megaton-Switch-Updater");
-    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
-    curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1024L);
-    curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 30L);
-    curl_easy_setopt(c, CURLOPT_FAILONERROR, 1L);
-    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, write_to_file);
-    curl_easy_setopt(c, CURLOPT_WRITEDATA, out);
-    curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, download_progress_cb);
-    const CURLcode res = curl_easy_perform(c);
-    long http = 0;
-    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &http);
-    curl_easy_cleanup(c);
-    fflush(out);
-    fclose(out);
-    if (res != CURLE_OK)
-    {
-        remove(part_path.c_str());
-        char m[160];
-        snprintf(m, sizeof m, "download failed: %s (http %ld)", curl_easy_strerror(res), http);
-        set_info(MEGATON_UPDATE_ERROR, 0, nullptr, m);
-        g_busy = false;
-        return;
-    }
-    // sanity: must be a PFS0 NSP of a plausible size (the built NSP is ~45 MB)
-    FILE* chk = fopen(part_path.c_str(), "rb");
-    char magic[4] = {};
-    uint64_t sz = 0;
-    if (chk)
-    {
-        fseeko(chk, 0, SEEK_END);
-        sz = (uint64_t)ftello(chk);
-        fseeko(chk, 0, SEEK_SET);
-        if (fread(magic, 1, 4, chk) != 4) magic[0] = 0;
-        fclose(chk);
-    }
-    if (!chk || sz < (1u << 20) || memcmp(magic, "PFS0", 4) != 0)
-    {
-        remove(part_path.c_str());
-        set_info(MEGATON_UPDATE_ERROR, 0, nullptr, "download is not a valid Megaton nsp");
-        g_busy = false;
-        return;
-    }
-    remove(final_path.c_str());
-    if (rename(part_path.c_str(), final_path.c_str()) != 0)
-    {
-        remove(part_path.c_str());
-        set_info(MEGATON_UPDATE_ERROR, 0, nullptr, "cannot save update nsp on SD card");
-        g_busy = false;
-        return;
-    }
-    set_progress(MEGATON_UPDATE_INSTALLING, 75);
+    g_resume_from = 0;
+    set_progress(MEGATON_UPDATE_INSTALLING, 0);      // a second bar: the download one is done
     ulog("download complete; installing nsp");
 
     std::string err;
@@ -1021,7 +1081,7 @@ void install_thread(void*)
         g_info.progress = 100;
         g_info.state = MEGATON_UPDATE_DONE;
         snprintf(g_info.latest, sizeof g_info.latest, "%s", tag.c_str());
-        snprintf(g_info.message, sizeof g_info.message, "update %s installed; restart to apply", tag.c_str());
+        snprintf(g_info.message, sizeof g_info.message, "update %s installed; relaunch to apply", tag.c_str());
     }
     ulog("update %s installed; waiting for restart", tag.c_str());
 }
@@ -1050,14 +1110,13 @@ void start_install()
 
 void restart_system()
 {
-    fnv_host_log("[update] restarting console to apply update\n");
+    // Relaunch only Megaton, never the console: application id 0 is this application. The applet manager starts
+    // the new instance once this one has exited (the installed NSP is what it launches).
+    fnv_host_log("[update] relaunching Megaton to apply the update (no console reboot)\n");
     host_flush_log();
-    if (R_SUCCEEDED(bpcInitialize()))
-    {
-        bpcRebootSystem();
-        bpcExit();
-    }
-    // fallback: close the app and let the home menu launch the new build
+    const Result r = appletRequestLaunchApplication(0, nullptr);
+    if (R_FAILED(r))
+        fnv_host_log("[update] relaunch request failed; closing to the home menu instead\n");
     host_window_request_exit(0);
 }
 
@@ -1082,13 +1141,29 @@ void megaton_update_init(const char* game_dir)
 void megaton_update_action()
 {
     int st;
+    std::string dir;
     {
         std::lock_guard<std::mutex> lk(g_mx);
         st = g_info.state;
+        dir = g_dir;
     }
     if (st == MEGATON_UPDATE_DONE) restart_system();
     else if (st == MEGATON_UPDATE_AVAILABLE) start_install();
-    else if (st == MEGATON_UPDATE_IDLE || st == MEGATON_UPDATE_UP_TO_DATE || st == MEGATON_UPDATE_ERROR)
+    else if (st == MEGATON_UPDATE_ERROR)
+    {
+        // a finished download from the failed attempt is still on the card: retry the install, not the download
+        FILE* f = fopen((dir + "/update/fo3.nsp").c_str(), "rb");
+        bool have = false;
+        if (f)
+        {
+            fseeko(f, 0, SEEK_END);
+            have = ftello(f) >= (1 << 20);
+            fclose(f);
+        }
+        if (have) start_install();
+        else start_check(0);
+    }
+    else
         start_check(0);
 }
 
