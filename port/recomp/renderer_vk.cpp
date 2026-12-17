@@ -121,10 +121,10 @@ void warn_once(const std::string& m)
 
 // ---- device --------------------------------------------------------------------------------------------------------
 const int kFrames = 2;
-// 32 MB of staging per frame instead of 64: the arenas (2 frames x 88 MB) are a big part of the host heap, and a
-// full arena only flushes early (a wait, no data loss). The frame line counts those flushes, so the next log shows
-// whether 32 is enough.
-const uint32_t kUniformArena = 8u << 20, kVertexArena = 16u << 20, kStagingArena = 32u << 20;
+// The arenas (2 frames x 56 MB now) are a big part of the host heap, and a full arena only flushes early (a wait,
+// no data loss). Staging went 64 -> 32 -> 16 MB: the first cut showed 0 early flushes. The frame line now reports the
+// peak use and the flushes of all three, so uniform (8 MB) and vertex (16 MB) can be sized from data too.
+const uint32_t kUniformArena = 8u << 20, kVertexArena = 16u << 20, kStagingArena = 16u << 20;
 const uint32_t kVsConstBytes = 256 * 16, kPsConstBytes = 224 * 16;
 const int kMaxTex = 20;                       // 0..15 pixel samplers, 16..19 vertex samplers
 
@@ -641,6 +641,7 @@ void defer_pipeline(VkPipeline p)
     F().dead.push_back(d);
 }
 void forget_constants();
+void arena_note();                          // peak arena use, for the frame line (defined with arena_put)
 // submit what is recorded and wait for it: the arenas of this frame are free again (a loading spike that fills them)
 void flush_wait()
 {
@@ -654,19 +655,33 @@ void flush_wait()
     VKC(vkQueueSubmit(g_queue, 1, &si, F().fence));
     VKC(vkWaitForFences(g_dev, 1, &F().fence, VK_TRUE, UINT64_MAX));
     stamp_read(F(), g_fi);
+    arena_note();
     F().uni_used = F().vtx_used = F().stg_used = 0;
     forget_constants();
     free_dead(F());
     begin_cmd();
 }
 
-std::atomic<uint32_t> g_stg_flush{0};        // staging arena filled early (a flush, not an error)
+uint32_t g_arena_max[3];                    // peak bytes used: uniform, vertex, staging
+uint32_t g_arena_flush[3];                  // times each arena filled and flushed early (a wait, not an error)
+void arena_note()
+{
+    const Frame& f = g_frames[g_fi];
+    g_arena_max[0] = std::max(g_arena_max[0], f.uni_used);
+    g_arena_max[1] = std::max(g_arena_max[1], f.vtx_used);
+    g_arena_max[2] = std::max(g_arena_max[2], f.stg_used);
+}
 // space in one of this frame's arenas (flushes when it is full)
 uint32_t arena_put(HostBuffer Frame::*which, uint32_t Frame::*used, uint32_t cap, const void* data, uint32_t n, uint32_t align)
 {
     if (n > cap) return UINT32_MAX;
     uint32_t off = (F().*used + align - 1) & ~(align - 1);
-    if (off + n > cap) { if (used == &Frame::stg_used) ++g_stg_flush; flush_wait(); off = 0; }
+    if (off + n > cap)
+    {
+        ++g_arena_flush[used == &Frame::uni_used ? 0 : used == &Frame::vtx_used ? 1 : 2];
+        flush_wait();
+        off = 0;
+    }
     if (data) memcpy((F().*which).map + off, data, n);
     F().*used = off + n;
     return off;
@@ -2801,11 +2816,14 @@ void present()
     if (n == 1) rlog("[vk] first frame presented at %.1f s\n", perf_now() - g_t_init);
     if (n % 600 == 0 || n == 1)
         rlog("[vk] frame %llu: %llu draws (%llu skipped), %llu passes, %llu copies; %llu pipelines, %llu shaders, %llu variants; "
-             "%zu cached, %llu evicted, %u staging flushes\n",
+             "%zu cached, %llu evicted; arenas max %u/%u/%u KB, flushes %u/%u/%u\n",
              (unsigned long long)n, (unsigned long long)g_stats.draws, (unsigned long long)g_stats.skipped,
              (unsigned long long)g_stats.passes, (unsigned long long)g_stats.copies, (unsigned long long)g_stats.pipelines,
              (unsigned long long)g_stats.shaders, (unsigned long long)g_stats.variants, g_pipes_fast.size(),
-             (unsigned long long)g_pipe_evicted, g_stg_flush.exchange(0));
+             (unsigned long long)g_pipe_evicted, g_arena_max[0] >> 10, g_arena_max[1] >> 10, g_arena_max[2] >> 10,
+             g_arena_flush[0], g_arena_flush[1], g_arena_flush[2]);
+    if (n % 600 == 0)
+        for (int i = 0; i < 3; ++i) { g_arena_max[i] = 0; g_arena_flush[i] = 0; }
     if (n % 600 == 0 || n == 1)
     {
         VkDeviceSize total = 0;
@@ -2901,6 +2919,7 @@ void present()
         }
     }
     free_dead(F());
+    arena_note();
     F().uni_used = F().vtx_used = F().stg_used = 0;
     forget_constants();                         // the constants live in the frame's arena: upload again
     begin_cmd();
