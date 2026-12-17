@@ -184,7 +184,7 @@ The clocks are re-applied after HOME/dock. Do **not** default to 1785 MHz: it me
 
 | Key | Default | Meaning |
 |---|---|---|
-| `show_fps` | 0 | the old 3×5 fps counter in the corner |
+| `show_fps` | 0 | the old 3×5 fps counter in the corner; only while `stats=1` |
 | `profile` | 0 | 1 = per-function profiler every 10 s (costs a few percent) |
 | `perf_log` | 1 | structured `perf.jsonl` (`megaton_perf.cpp`): 1 every 5 s (default), 2 every 1 s, 0 off; marks from the launcher split it into benchmark segments. Read by `tools/perf_report.py`, compared by `tools/perf_compare.py` |
 | `graphics` | medium | low/medium/high/ultra: INI overrides (shadows, LOD, decals, water, HDR). Do **not** change texture quality |

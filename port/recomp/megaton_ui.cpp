@@ -361,8 +361,8 @@ enum Item
 };
 const char* const kLabels[kCount] = {
     "RESUME GAME",    "UPDATE NSP",     "QUIT TO HOME MENU", "GRAPHICS PRESET", "FRAME LIMIT",    "ANTIALIASING",
-    "SHADOWS OFF",    "GRASS OFF",      "DECALS OFF",        "WATER OFF",       "HDR OFF",        "SHORT LOD",
-    "NEAR ACTORS",    "CLOCK PROFILE",  "STATS OVERLAY",     "FPS",             "FRAME TIME",     "GPU TIME",
+    "SHADOWS",        "GRASS",          "DECALS",            "WATER",           "HDR",            "LOD DISTANCE",
+    "ACTOR DISTANCE", "CLOCK PROFILE",  "STATS OVERLAY",     "FPS",             "FRAME TIME",     "GPU TIME",
     "MEMORY",
     "CLOCKS",         "SHADERS",        "DISPLAY",           "TAKE SCREENSHOT", "SAVE TELEMETRY", "MARK SCENE",
     "SNAP A/B (1 S)",
@@ -547,7 +547,8 @@ std::string value_of(Item item)
         std::string g = upper(setting("graphics"));
         return g.empty() ? "MEDIUM" : g;
     }
-    if (item >= kPerfShadow && item <= kPerfActors) return setting_on(perf_key(item)) ? "ON" : "OFF";
+    // the reductions are stored as "1 = reduced"; the row shows the feature itself, so its default is ON
+    if (item >= kPerfShadow && item <= kPerfActors) return setting_on(perf_key(item)) ? "OFF" : "ON";
     return "";
 }
 
@@ -623,9 +624,9 @@ void change_item(int dir)
     else if (item >= kPerfShadow && item <= kPerfActors)
     {
         const char* k = perf_key(item);
-        const bool on = setting_on(k);
-        set_setting(k, on ? "0" : "1");
-        status(std::string(kLabels[item]) + (on ? ": OFF" : ": ON") + " (restart the game to apply)");
+        const bool reduced = setting_on(k);
+        set_setting(k, reduced ? "0" : "1");
+        status(std::string(kLabels[item]) + (reduced ? ": ON" : ": OFF") + " (restart the game to apply)");
     }
 
     else if (item == kGraphics)

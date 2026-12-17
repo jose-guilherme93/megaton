@@ -295,7 +295,15 @@ void settings_set(const char* key, const char* value)
         fwrite(out.data(), 1, out.size(), f);
         fclose(f);
     }
-    if (!strcmp(key, "show_fps")) rvk_show_fps(atoi(value) != 0);
+    // The little fps counter belongs to the stats overlay: with the overlay off it must not linger in the corner.
+    if (!strcmp(key, "show_fps") || !strcmp(key, "stats"))
+    {
+        auto on = [](const char* k) {
+            const auto it = g_settings.find(k);
+            return it != g_settings.end() && atoi(it->second.c_str()) != 0;
+        };
+        rvk_show_fps(on("show_fps") && on("stats"));
+    }
     if (!strcmp(key, "fps_limit")) rvk_set_fps_limit(atoi(value));
     if (!strcmp(key, "aa")) rvk_set_aa(!strcmp(value, "off") ? 0 : !strcmp(value, "fxaa+") ? 2 : 1);
 }
@@ -494,7 +502,9 @@ void load_settings()
     }
     // options missing from the file (a new option, or no file yet) are added with their defaults and notes
     static const struct { const char* key; const char* text; } kDefaults[] = {
-        {"show_fps", "# show_fps: 1 shows the frames-per-second counter in the top-left corner, 0 hides it\nshow_fps=0\n"},
+        {"show_fps", "# show_fps: legacy. 1 shows the small frames-per-second counter in the top-left corner, but only\n"
+                      "#   while the stats overlay (stats=1) is on; the Telemetry tab's FPS field is the overlay's line.\n"
+                      "show_fps=0\n"},
         {"profile", "# profile: 1 writes where the game's time goes to megaton.log every 10 seconds (for performance work), "
                     "0 stops it (default: off, the sampler costs a few percent)\nprofile=0\n"},
         {"graphics", "# graphics: low, medium, high or ultra. low and medium are the game's own Low and Medium presets, minus\n"
@@ -572,7 +582,7 @@ void load_settings()
             fputs(add.c_str(), f);
             fclose(f);
         }
-    rvk_show_fps(show_fps);
+    rvk_show_fps(show_fps && stats);              // no corner counter while the stats overlay is off
     // The opening sequence is the game's own title cards (no [bink] line ever runs: the .bik is not what is on screen).
     // It answers to a key press. The taps are made by the boot watcher (host_posix.cpp, watch_boot), which already runs
     // on a timer: creating a std::thread here threw and killed the process before the game started.
