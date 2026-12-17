@@ -30,6 +30,11 @@ void rvk_movie_frame(const uint8_t* bgrx, uint32_t w, uint32_t h);
 void rvk_show_fps(bool on);
 // writes the current back buffer to a PNG at `path` (the in-game menu's screenshot)
 void rvk_screenshot(const char* path);
+// frames presented so far (the debug snapshot tool numbers by it)
+uint64_t rvk_present_count();
+// Debug A/B: snapshots the back buffer `gap` and 2*gap frames after `now` (the same viewpoint, so two pictures can be
+// compared pixel by pixel - the water mist that seems to jump, for one). Writes frame_NNNN.png next to the log.
+void rvk_snap_pair(uint64_t now, uint32_t gap);
 // writes the pipeline cache blob to the card (the exit path calls it; safe to call at any time)
 void rvk_pipeline_cache_save();
 // antialiasing of the finished picture: 0 off, 1 FXAA, 2 FXAA + sharpening (there is no MSAA: the game has none)

@@ -769,6 +769,33 @@ void dv_CreateIndexBuffer(FnvCpu& s)
 }
 uint32_t standalone_surface(Device* d, uint32_t kind, uint32_t w, uint32_t h, uint32_t fmt, uint32_t usage, uint32_t pool)
 {
+    // The water fog/depth pass renders into a small square depth target; its low resolution is what makes the mist
+    // over water jump by a texel as the camera moves (on PC the same is fixed by raising the water depth target from
+    // 512x512 to the screen size, lStewieAl's "High Resolution Water Fog"). Log the depth surfaces once, and give a
+    // small square one 1024x1024 unless FNV_WATER_DEPTH_OFF=1: sampling is normalised, so the game does not notice.
+    if (kind == 4)
+    {
+        static uint32_t seen[8][2];
+        static int n = 0;
+        bool known = false;
+        for (int i = 0; i < n; ++i) known = known || (seen[i][0] == w && seen[i][1] == h);
+        if (!known && n < 8)
+        {
+            seen[n][0] = w;
+            seen[n][1] = h;
+            ++n;
+            char ln[96];
+            snprintf(ln, sizeof ln, "[d3d9] depth surface %ux%u fmt %u\n", w, h, fmt);
+            fnv_host_log(ln);
+        }
+        if (w == h && w && w <= 512 && !getenv("FNV_WATER_DEPTH_OFF"))
+        {
+            static int logged = 0;
+            if (!logged++)
+                fnv_host_log("[d3d9] water depth surface 512x512 -> 1024x1024 (FNV_WATER_DEPTH_OFF=1 keeps it)\n");
+            w = h = 1024;
+        }
+    }
     Tex* t = new_tex(d, kind, w, h, 1, 1, usage, fmt, pool);
     t->obj = surface_object(t, 0, 0);
     return t->obj;

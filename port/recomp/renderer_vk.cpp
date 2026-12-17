@@ -2064,6 +2064,8 @@ void write_png(const char* path, const uint8_t* bgra, uint32_t w, uint32_t h, ui
     chunk("IEND", nullptr, 0);
     fclose(f);
 }
+std::mutex g_snap_extra_mx;
+std::vector<uint64_t> g_snap_extra;               // added at run time by rvk_snap_pair (the menu's A/B tool)
 bool want_snap(uint64_t frame)
 {
     static std::vector<uint64_t> frames = [] {
@@ -2072,7 +2074,9 @@ bool want_snap(uint64_t frame)
             for (const char* p = s; *p;) { v.push_back(strtoull(p, (char**)&p, 10)); if (*p == ',') ++p; else break; }
         return v;
     }();
-    return std::find(frames.begin(), frames.end(), frame) != frames.end();
+    if (std::find(frames.begin(), frames.end(), frame) != frames.end()) return true;
+    std::lock_guard<std::mutex> lk(g_snap_extra_mx);
+    return std::find(g_snap_extra.begin(), g_snap_extra.end(), frame) != g_snap_extra.end();
 }
 bool movie_snap(const char* path);
 void snap_to(const char* path)
@@ -3313,4 +3317,13 @@ void rvk_movie_frame(const uint8_t* bgrx, uint32_t w, uint32_t h)
     g_movie_h = h;
     g_movie_on = true;
     ++g_movie_seq;
+}
+
+// Debug A/B snapshots (the launcher tool): two frames of the same viewpoint, `gap` frames apart.
+void rvk_snap_pair(uint64_t now, uint32_t gap)
+{
+    std::lock_guard<std::mutex> lk(g_snap_extra_mx);
+    g_snap_extra.push_back(now + gap);
+    g_snap_extra.push_back(now + 2 * gap);
+    if (g_snap_extra.size() > 8) g_snap_extra.erase(g_snap_extra.begin(), g_snap_extra.begin() + (g_snap_extra.size() - 8));
 }
