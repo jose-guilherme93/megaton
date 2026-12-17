@@ -415,6 +415,30 @@ seek/read/tell with data pending) drains the buffer in order on the calling thre
 worst case is the old behavior. Checked on the host (content, order, seek, tell, read-back, two files at once, plain
 files): all pass. Not yet tested on hardware.
 
+## 12w. The mist over water (open, 2026-12-17)
+
+Over a puddle (and the water by Megaton's caravan traders) the fog has an extra texture layer that jumps side to
+side about once a second. The fog itself looks right; the extra layer flickers.
+
+Tried, and none of it stopped it:
+
+- every water key off: shader, reflections, refractions, depth, displacement, reflection blur, LOD, per-worldspace
+  noise, hi-res (`bUseWaterShader` etc., through WATER OFF). Turning the shader off changed the *speed*, so the water
+  system drives it, but no setting removes it.
+- the water depth target: the log showed a 512x512 depth surface (`[d3d9] depth surface 512x512`), raised to 1024x1024
+  (d3d9 `standalone_surface`). No visible change.
+- resolution is not the issue: the game runs 1280x720 (window, swapchain and back buffer in the log).
+
+What the web says: water artifacts in FO3 are known engine behavior. lStewieAl's "High Resolution Water Fog" raises
+the water depth target from 512x512 to the screen size; "Water edges fix" describes the water's upper/inner fog layer
+and recommends `fNearDistance=9` against z-fighting at the edges (that touches the whole camera, untested here).
+
+Next: two captures of the same viewpoint, 1 s apart, compared pixel by pixel. The launcher's SNAP A/B (1 S) does it
+(`rvk_snap_pair`: armed from the menu, taken 30 and 60 frames after it closes so the pause camera does not orbit).
+`tools/png_diff.py` compares two PNGs (changed pixels, bounding box, and whether the difference is a small shift).
+Earlier attempts are inconclusive: the album captures were 4 s apart with the camera moved (79% changed), and the A/B
+pair taken while paused was two different camera angles (98% and 30% changed).
+
 ## 12y. The pipeline storm (River City, 2026-12-16)
 
 A session on hardware went from 35–60 fps to 2 fps in River City and stayed there. `perf.jsonl` (perf_log=1) and
