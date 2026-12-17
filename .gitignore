@@ -21,3 +21,6 @@ Data/
 # Python bytecode
 __pycache__/
 *.pyc
+
+#saves
+savegames
