@@ -26,7 +26,7 @@ APP_TITLE	:=	Megaton (Fallout 3)
 APP_AUTHOR	:=	jose-guilherme93
 APP_VERSION	:=	0.2
 # Release tag this build reports to the self-update check (megaton_updater.cpp); bump with each release.
-VERSION_TAG	?=	v0.3-alpha
+VERSION_TAG	?=	v0.4-alpha
 TARGET		:=	fo3
 BUILD		:=	build
 INCLUDES	:=
