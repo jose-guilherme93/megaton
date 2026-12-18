@@ -1419,8 +1419,11 @@ void host_thread_place(int role)                     // 0 any thread, 1 the game
     else if (role == 2) mask = 1u << p.renderer;
     else
     {
+        // FNV_THREADS_SHARE (the launcher's SHARE CORE 2): experiment that lets the game's workers also use the
+        // renderer's core, instead of pinning them to the remaining one.
         mask = 0;
-        for (int c : p.others) mask |= 1u << c;
+        if (getenv("FNV_THREADS_SHARE")) mask = not_main;
+        else for (int c : p.others) mask |= 1u << c;
     }
     if (!mask) mask = not_main;
     Result r = svcSetThreadCoreMask(CUR_THREAD_HANDLE, ideal, mask);

@@ -124,10 +124,12 @@ void warn_once(const std::string& m)
 
 // ---- device --------------------------------------------------------------------------------------------------------
 const int kFrames = 2;
-// The arenas (2 frames x 56 MB now) are a big part of the host heap, and a full arena only flushes early (a wait,
-// no data loss). Staging went 64 -> 32 -> 16 MB: the first cut showed 0 early flushes. The frame line now reports the
-// peak use and the flushes of all three, so uniform (8 MB) and vertex (16 MB) can be sized from data too.
-const uint32_t kUniformArena = 8u << 20, kVertexArena = 16u << 20, kStagingArena = 16u << 20;
+// The arenas are a big part of the host heap, and a full arena only flushes early (a wait, no data loss). Staging
+// went 64 -> 32 -> 16 -> 8 MB: the measured peaks were 2.3 MB with 0 early flushes, while the uniform arena reaches
+// its full 8 MB (so it stays). The frame line reports the peak use and the flushes of all three.
+// Vertex is tiny now: the game's draws use its own vertex buffers, and the measured peak of the up-draw arena was
+// 0 KB. 16 -> 2 MB frees 28 MB of host heap; a full arena only flushes early.
+const uint32_t kUniformArena = 8u << 20, kVertexArena = 2u << 20, kStagingArena = 8u << 20;
 const uint32_t kVsConstBytes = 256 * 16, kPsConstBytes = 224 * 16;
 const int kMaxTex = 20;                       // 0..15 pixel samplers, 16..19 vertex samplers
 
@@ -2934,13 +2936,12 @@ void present()
                 rlog("[perf] %.1f fps; renderer waits for the game %.0f%%, for vsync %.0f%%, for the GPU %.0f%%, works %.0f%%; "
                      "game main thread sleeps %.0f%%, waits on other threads %.0f%%, in the platform layer %.0f%% (D3D9, files, sound; "
                      "includes the sleeps and waits); game waits in Present %.0f%% (%u frames ahead); GPU busy %.2f ms a frame; "
-                     "frame max %.0f ms, %u over 40 ms, %u over 60 ms; cores %u/%u/%u%%\n",
+                     "frame max %.0f ms, %u over 40 ms, %u over 60 ms\n",
                      g_perf.frames / span, 100 * g_perf.idle / span, 100 * g_perf.acquire / span, 100 * g_perf.gpu / span,
                      100 * (span - g_perf.idle - g_perf.acquire - g_perf.gpu) / span, main_idle[0] / span / 1e4,
                      main_idle[1] / span / 1e4, platform_ns / span / 1e7, 100 * present_share,
                      pal_frames_ahead(), gpu_ms, g_perf.max_frame * 1e3, (unsigned)g_perf.slow40,
-                     (unsigned)g_perf.slow60, fnv_host_core_busy[0], fnv_host_core_busy[1],
-                     fnv_host_core_busy[2]);
+                     (unsigned)g_perf.slow60);
             if (perf_log_on())
             {
                 PerfFrameStats fs;

@@ -371,6 +371,9 @@ enum Item
     kPresentDelay,
     kIntro,
     kPipboyZoom,
+    kHwThreads,
+    kHavokThreads,
+    kShareCores,
     kCount
 };
 Item g_remap = kCount;                      // the face-button row waiting for the user to press the new button
@@ -383,7 +386,7 @@ const char* const kLabels[kCount] = {
     "SNAP A/B (1 S)",  "LOG SIZE",       "SWITCH A",          "SWITCH B",        "SWITCH X",
     "SWITCH Y",        "GYRO AIM",       "GYRO SENSITIVITY",  "UPLOAD LOG",      "AUTO UPLOAD LOGS",
     "GAME THREADS",    "GYRO ON FIRE",   "VSYNC",             "PRESENT DELAY",   "SKIP INTRO",
-    "PIP-BOY ZOOM",
+    "PIP-BOY ZOOM",    "HW THREADS",     "HAVOK THREADS",     "SHARE CORE 2",
 };
 
 static const Item kGameItems[] = {kResume, kUpdate, kQuit};
@@ -391,7 +394,8 @@ static const Item kGraphicsItems[] = {kGraphics, kLimit, kAA, kVSync, kPipboyZoo
 // what each Switch face button sends to the game, and the gyro aim
 static const Item kControlsItems[] = {kBtnA, kBtnB, kBtnX, kBtnY, kGyro, kGyroSens, kGyroFire};
 // The performance reductions: each one is an extra INI override on top of the preset, applied at the next start.
-static const Item kPerfItems[] = {kPerfShadow, kPerfGrass, kPerfDecal, kPerfWater, kPerfLod, kPerfActors, kThreads};
+static const Item kPerfItems[] = {kPerfShadow, kPerfGrass, kPerfDecal, kPerfWater, kPerfLod, kPerfActors, kThreads,
+                                  kHwThreads, kHavokThreads, kShareCores};
 static const Item kTelemetryClosed[] = {kStats, kScreenshot, kMark, kSnapAB, kTelemetry, kLogSize, kLogUpload, kLogAuto};
 static const Item kTelemetryOpen[] = {kStats,  kStatsFps,  kStatsFrame, kStatsGpu, kStatsMem,
                                       kStatsClocks, kStatsShaders, kStatsDisplay, kScreenshot, kMark, kSnapAB, kTelemetry,
@@ -605,6 +609,17 @@ std::string value_of(Item item)
     if (item == kGyro) return setting("gyro_aim") == "1" ? "ON" : "OFF";
     if (item == kLogAuto) return setting("log_upload") == "1" ? "ON" : "OFF";
     if (item == kThreads) return setting_on("threads") ? "ON" : "OFF";
+    if (item == kHwThreads)
+    {
+        const std::string v = setting("hw_threads");
+        return v.empty() ? "3" : v;
+    }
+    if (item == kHavokThreads)
+    {
+        const std::string v = setting("havok_threads");
+        return v.empty() ? "2" : v;
+    }
+    if (item == kShareCores) return setting_on("share_cores") ? "ON" : "OFF";
     if (item == kGyroFire) return setting_on("gyro_fire") ? "ON" : "OFF";
     if (item == kVSync) return setting_on("vsync") ? "ON" : "OFF";
     if (item == kPresentDelay) return setting_on("present_delay") ? "ON" : "OFF";
@@ -713,6 +728,33 @@ void change_item(int dir)
         set_setting("threads", on ? "0" : "1");
         status(on ? "game threads off (restart to apply)"
                   : "game threads on: AI, particles and Havok across 3 cores (restart to apply)");
+    }
+    else if (item == kHwThreads)
+    {
+        int v = atoi(setting("hw_threads").c_str());
+        if (v < 1 || v > 4) v = 3;
+        v = v % 4 + 1;
+        char b[4];
+        snprintf(b, sizeof b, "%d", v);
+        set_setting("hw_threads", b);
+        status(std::string("iNumHWThreads: ") + b + " (restart to apply)");
+    }
+    else if (item == kHavokThreads)
+    {
+        int v = atoi(setting("havok_threads").c_str());
+        if (v < 1 || v > 3) v = 2;
+        v = v % 3 + 1;
+        char b[4];
+        snprintf(b, sizeof b, "%d", v);
+        set_setting("havok_threads", b);
+        status(std::string("iNumHavokThreads: ") + b + " (restart to apply)");
+    }
+    else if (item == kShareCores)
+    {
+        const bool on = setting_on("share_cores");
+        set_setting("share_cores", on ? "0" : "1");
+        status(on ? "workers pinned to their core (restart to apply)"
+                  : "workers may share the renderer's core (restart to apply)");
     }
     else if (item == kVSync)
     {
@@ -834,6 +876,9 @@ void do_action()
         case kGyroSens:
         case kLogAuto:
         case kThreads:
+        case kHwThreads:
+        case kHavokThreads:
+        case kShareCores:
         case kGyroFire:
         case kVSync:
         case kPresentDelay:

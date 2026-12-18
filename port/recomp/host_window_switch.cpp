@@ -44,8 +44,6 @@
 #include "megaton_perf.h"
 #include "megaton_clocks.h"
 
-uint32_t fnv_host_core_busy[3];                      // busy % of cores 0..2, refreshed once a second
-
 void host_flush_log();                              // host_posix.cpp
 void profiler_start(bool on);                       // host_posix.cpp
 void host_thread_place(int role);                   // host_posix.cpp
@@ -135,35 +133,6 @@ void open_audio()
 // ---- controller ------------------------------------------------------------------------------------------------------
 bool g_snap_ab_pending = false;              // armed by the menu's A/B tool, taken when it closes (the game runs again)
 
-// Per-core utilization: the kernel counts idle ticks per core, and only a thread running on that core can read
-// them, so this thread moves itself to each core once a second and takes the delta against the system tick.
-void core_sampler(void*)
-{
-    uint64_t idle_prev[3] = {};
-    bool have[3] = {};
-    uint64_t t_prev = armGetSystemTick();
-    for (;;)
-    {
-        svcSleepThread(1000000000ll);
-        const uint64_t now = armGetSystemTick();
-        for (int c = 0; c < 3; ++c)
-        {
-            if (R_FAILED(svcSetThreadCoreMask(CUR_THREAD_HANDLE, c, 1u << c))) continue;
-            uint64_t idle = 0;
-            if (R_FAILED(svcGetInfo(&idle, InfoType_IdleTickCount, CUR_PROCESS_HANDLE, 0))) continue;
-            if (have[c] && now > t_prev)
-            {
-                // The idle counter runs in CPU cycles; armGetSystemTick is the 19.2 MHz counter.
-                const uint64_t dt_ns = (now - t_prev) * 1000000000ull / armGetSystemTickFreq();
-                const uint64_t idle_ns = (idle - idle_prev[c]) * 1000ull / (fnv_host_cpu_mhz ? fnv_host_cpu_mhz : 1020);
-                fnv_host_core_busy[c] = (uint32_t)(idle_ns >= dt_ns ? 0 : 100 - idle_ns * 100 / dt_ns);
-            }
-            idle_prev[c] = idle;
-            have[c] = true;
-        }
-        t_prev = now;
-    }
-}
 // CONTROLS tab: what each face button sends (a/b/x/y), and gyro aim. apply_controls() (below) fills them.
 char g_face[4] = {'a', 'b', 'x', 'y'};
 bool g_gyro_on = false;
@@ -575,6 +544,8 @@ void load_settings()
     bool perf_shadows = false, perf_grass = false, perf_decals = false, perf_water = false;
     int perf_lod = 2;                               // 0 full, 1 short, 2 minimal view distance (the default)
     bool perf_actors = false;
+    int hw_threads = 3, havok_threads = 2;           // the game's own thread-pool sizes (GAME THREADS on)
+    bool share_cores = true;                         // let the game workers also use the renderer's core
     g_settings = {{"show_fps", "0"},  {"profile", "0"},    {"graphics", "low"},
                   {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "all"},
                   {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}, {"fps_limit", "30"},
@@ -586,7 +557,8 @@ void load_settings()
                   {"snap_frames", ""}, {"mem_trace", "0"},
                   {"btn_a", "a"}, {"btn_b", "b"}, {"btn_x", "x"}, {"btn_y", "y"},
                   {"gyro_aim", "0"}, {"gyro_sensitivity", "5"}, {"gyro_fire", "1"},
-                  {"log_upload", "0"}, {"log_upload_url", ""}, {"log_upload_token", ""}, {"vsync", "1"}};
+                  {"log_upload", "0"}, {"log_upload_url", ""}, {"log_upload_token", ""}, {"vsync", "1"},
+                  {"hw_threads", "3"}, {"havok_threads", "2"}, {"share_cores", "1"}};
     bool stats = false;                              // the stats panel (frame time, GPU, heaps) over the game
     std::set<std::string> seen;                     // the options the file has
     if (FILE* f = fopen(path.c_str(), "r"))
@@ -612,6 +584,9 @@ void load_settings()
             if (!strcmp(key, "aa")) aa = val;                  // off | fxaa | fxaa+ (FXAA with sharpening)
             if (!strcmp(key, "intro")) skip_intro = v != 0;     // 0 plays the intro movie, 1 goes straight to the menu
             if (!strcmp(key, "pipboy_zoom")) pipboy_zoom = v != 0;
+            if (!strcmp(key, "hw_threads")) hw_threads = v < 1 ? 1 : v > 4 ? 4 : v;
+            if (!strcmp(key, "havok_threads")) havok_threads = v < 1 ? 1 : v > 3 ? 3 : v;
+            if (!strcmp(key, "share_cores")) share_cores = v != 0;
             if (!strcmp(key, "snap_frames")) snap_frames = val; // e.g. 20,60,120,300: PNGs of those frames
             if (!strcmp(key, "mem_trace")) mem_trace = v != 0;
             if (!strcmp(key, "perf_log")) perf_log = v < 0 ? 0 : v > 2 ? 2 : v;
@@ -644,6 +619,11 @@ void load_settings()
         {"threads", "# threads: 1 runs the game's AI, particles, blood and face animation on their own threads (the game's "
                     "own\n#   switches, off in its default settings), freeing the main thread; 0 if it proves unstable\n"
                     "threads=1\n"},
+        {"hw_threads", "# hw_threads / havok_threads: the game's thread-pool sizes (1-4 and 1-3; the game asks for 2\n"
+                       "#   and 1). Also in the PERF tab.\nhw_threads=3\n"},
+        {"havok_threads", "havok_threads=2\n"},
+        {"share_cores", "# share_cores: 1 lets the game's worker threads also run on the renderer's core (it is\n"
+                        "#   otherwise pinned there alone), 0 keeps them apart. Also in the PERF tab.\nshare_cores=1\n"},
         {"barriers", "# barriers: GPU pipeline barriers between render passes. all = a full stop (safe, default); fine =\n"
                      "#   scoped to the stages that actually conflict (less GPU stalling). A performance toggle only.\n"
                      "barriers=all\n"},
@@ -778,13 +758,15 @@ void load_settings()
         "bUseWaterReflections:Water=1;bUseWaterReflectionBlur:Water=1;bUseWaterDisplacements:Water=0;"
         "bUseWaterDepth:Water=1;iWaterReflectWidth:Water=1024;iWaterReflectHeight:Water=1024;iWaterBlurAmount:Water=4;"
         "bAutoWaterSilhouetteReflections:Water=0;bForceHighDetailReflections:Water=1";
-    // The game's own worker threads plus its thread-pool size: the console gives this process 3 cores and the game's
-    // default INIs ask for 2 (iNumHWThreads) and 1 Havok thread. 3 and 2 keep the workers fed without piling every
-    // thread on one core.
-    static const char* const kThreads =
+    // The game's own worker threads plus its thread-pool size (the CONTROLS/PERF knobs; the game's default INIs ask
+    // for 2 and 1). The console gives this process 3 cores.
+    const std::string threads_ini =
         "bUseThreadedAI:General=1;bUseThreadedMorpher:General=1;bUseThreadedBlood:General=1;"
         "bUseThreadedParticleSystem:General=1;bUseThreadedTempEffects:General=1;"
-        "iNumHWThreads:General=3;iNumHavokThreads:General=2";
+        "iNumHWThreads:General=" + std::to_string(hw_threads) + ";iNumHavokThreads:General=" + std::to_string(havok_threads);
+    // thread placement experiment: workers may also use the renderer's core when it is idle
+    if (share_cores) setenv("FNV_THREADS_SHARE", "1", 1);
+    else unsetenv("FNV_THREADS_SHARE");
     // the PERF tab's reductions come BEFORE the preset: ini_lookup answers with the first matching override, so the
     // first entry wins and these must precede the preset's own values for the same keys.
     std::string perf_ini;
@@ -822,7 +804,7 @@ void load_settings()
                                 : graphics == "high" ? kHigh : graphics == "ultra" ? kUltra : "";
         if (!preset.empty()) ini += ";" + preset;
     }
-    if (threads) { ini += ";"; ini += kThreads; }
+    if (threads) { ini += ";"; ini += threads_ini; }
     // the Pip-Boy camera at 47 degrees fills only the middle of the screen on a handheld: 47 / 1.2 zooms it 1.2x
     // (1.4 cut the Pip-Boy's corners)
     if (pipboy_zoom) ini += ";fPipboy1stPersonFOV:Display=39.2";
@@ -1381,7 +1363,6 @@ bool host_window_open()
     pal_d3d_enable_ring(64u << 20);
     fnv_host_log("[switch] draw ring ready\n");
     fnv_host_spawn_stack(renderer_thread, nullptr, 4u << 20);
-    fnv_host_spawn_stack(core_sampler, nullptr, 1u << 20);
 #ifdef FNV_PGO_GEN
     // a training build writes its counters while the game runs, so a crash does not lose the whole session
     fnv_host_spawn_stack([](void*) {
