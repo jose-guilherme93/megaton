@@ -60,8 +60,7 @@ unverified build. When a request conflicts with the rules below, stop and flag t
     rewrite history, and do not run destructive cleanup on files you did not create. Keep changes consistent with the
     surrounding code and update `docs/PORT_STATE.md` for new findings and measurements.
 
-This repository targets **Switch 1** (`port/switch/fo3`, `port/recomp`). `port/switch2/` and `tools/switch2/` are
-inherited from the upstream Switch 2 base and are not the target of this project; do not build or release from them.
+This repository targets **Switch 1** (`port/switch/fo3`, `port/recomp`).
 
 ## 3. Hardware test matrix (multiple passes)
 
@@ -162,8 +161,7 @@ sh tools/switch/build_hacbrewpack.sh                   # once, into local/tools/
 sh tools/switch/make_nsp.sh                            # -> dist/fo3.nsp
 ```
 
-- The Switch 1 toolchain runs through `tools/switch/build.sh` (podman image `fo3-switch-dev`). The Switch 2 files
-  under `tools/switch2/` and `port/switch2/` are not the target.
+- The Switch 1 toolchain runs through `tools/switch/build.sh` (podman image `fo3-switch-dev`).
 - Install the NSP over DBI's MTP or manually; `tools/switch/stage_sd.sh` copies game files and verifies every file
   byte for byte. **Never trust an SD write:** DBI MTP refuses to overwrite existing files (delete first) and large
   writes can truncate silently, so read back and compare. Always verify the installed NSP/file before testing.
