@@ -259,6 +259,10 @@ void aw_log(const std::string& line)
 #endif
 }
 
+// The worker's private copy of a chunk: it must not fwrite straight from abuf, because the game thread may append to
+// that vector (and reallocate it) while the write runs, which corrupted the heap (a memmove fault in realloc).
+unsigned char g_aw_chunk[kAwChunk];
+
 void aw_worker(void*)
 {
     for (;;)
@@ -278,9 +282,9 @@ void aw_worker(void*)
             job->abusy = true;
             from = job->aoff;
             len = std::min(kAwChunk, job->abuf.size() - from);
+            memcpy(g_aw_chunk, job->abuf.data() + from, len);
         }
-        if (getenv("FSDBG")) fprintf(stderr, "worker: pos=%lld from=%zu len=%zu\n", (long long)ftello(job->f), from, len);
-        const size_t w = fwrite(job->abuf.data() + from, 1, len, job->f);
+        const size_t w = fwrite(g_aw_chunk, 1, len, job->f);
         {
             std::lock_guard<std::mutex> lk(g_aw_mx);
             job->abusy = false;
