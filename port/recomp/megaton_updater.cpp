@@ -263,12 +263,36 @@ bool wait_online(int wait_ms)
 }
 
 // ---- check for a new release -----------------------------------------------------------------------------------------
+// update_check=0 in megaton.ini, or a development build (a -dev tag), never replaces itself with an official release.
+bool update_check_enabled()
+{
+    if (strstr(MEGATON_VERSION_TAG, "-dev")) return false;
+    std::string ini;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        ini = g_dir + "/megaton.ini";
+    }
+    FILE* f = fopen(ini.c_str(), "r");
+    if (!f) return true;
+    char line[160];
+    uint32_t v = 1;
+    while (fgets(line, sizeof line, f))
+        if (sscanf(line, " update_check = %u", &v) == 1) break;
+    fclose(f);
+    return v != 0;
+}
+
 void do_check(int wait_ms)
 {
     struct BusyGuard
     {
         ~BusyGuard() { g_busy.store(false); }
     } busy_guard;
+    if (!update_check_enabled())
+    {
+        set_info(MEGATON_UPDATE_IDLE, 0, nullptr, "update check off (development build or update_check=0)");
+        return;
+    }
     ulog("checking latest release");
     ensure_network();
     if (!wait_online(wait_ms))

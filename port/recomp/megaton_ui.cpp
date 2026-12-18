@@ -363,6 +363,14 @@ enum Item
     kBtnY,
     kGyro,
     kGyroSens,
+    kLogUpload,
+    kLogAuto,
+    kThreads,
+    kGyroFire,
+    kVSync,
+    kPresentDelay,
+    kIntro,
+    kPipboyZoom,
     kCount
 };
 Item g_remap = kCount;                      // the face-button row waiting for the user to press the new button
@@ -373,19 +381,21 @@ const char* const kLabels[kCount] = {
     "MEMORY",
     "CLOCKS",         "SHADERS",        "DISPLAY",           "TAKE SCREENSHOT", "SAVE TELEMETRY", "MARK SCENE",
     "SNAP A/B (1 S)",  "LOG SIZE",       "SWITCH A",          "SWITCH B",        "SWITCH X",
-    "SWITCH Y",        "GYRO AIM",       "GYRO SENSITIVITY",
+    "SWITCH Y",        "GYRO AIM",       "GYRO SENSITIVITY",  "UPLOAD LOG",      "AUTO UPLOAD LOGS",
+    "GAME THREADS",    "GYRO ON FIRE",   "VSYNC",             "PRESENT DELAY",   "SKIP INTRO",
+    "PIP-BOY ZOOM",
 };
 
 static const Item kGameItems[] = {kResume, kUpdate, kQuit};
-static const Item kGraphicsItems[] = {kGraphics, kLimit, kAA};
+static const Item kGraphicsItems[] = {kGraphics, kLimit, kAA, kVSync, kPipboyZoom};
 // what each Switch face button sends to the game, and the gyro aim
-static const Item kControlsItems[] = {kBtnA, kBtnB, kBtnX, kBtnY, kGyro, kGyroSens};
+static const Item kControlsItems[] = {kBtnA, kBtnB, kBtnX, kBtnY, kGyro, kGyroSens, kGyroFire};
 // The performance reductions: each one is an extra INI override on top of the preset, applied at the next start.
-static const Item kPerfItems[] = {kPerfShadow, kPerfGrass, kPerfDecal, kPerfWater, kPerfLod, kPerfActors};
-static const Item kTelemetryClosed[] = {kStats, kScreenshot, kMark, kSnapAB, kTelemetry, kLogSize};
+static const Item kPerfItems[] = {kPerfShadow, kPerfGrass, kPerfDecal, kPerfWater, kPerfLod, kPerfActors, kThreads};
+static const Item kTelemetryClosed[] = {kStats, kScreenshot, kMark, kSnapAB, kTelemetry, kLogSize, kLogUpload, kLogAuto};
 static const Item kTelemetryOpen[] = {kStats,  kStatsFps,  kStatsFrame, kStatsGpu, kStatsMem,
                                       kStatsClocks, kStatsShaders, kStatsDisplay, kScreenshot, kMark, kSnapAB, kTelemetry,
-                                      kLogSize};
+                                      kLogSize, kLogUpload, kLogAuto};
 
 struct StatChild
 {
@@ -583,6 +593,7 @@ std::string value_of(Item item)
     if (item == kGraphics)
     {
         const std::string cur = setting("graphics").empty() ? "low" : setting("graphics");
+        if (cur == "custom") return "CUSTOM  GAME MENU";
         return upper(cur) + "  " + clock_text(megaton_clocks_for(cur.c_str()));
     }
     if (item >= kBtnA && item <= kBtnY)
@@ -592,6 +603,13 @@ std::string value_of(Item item)
         return v.empty() ? "?" : upper(v);
     }
     if (item == kGyro) return setting("gyro_aim") == "1" ? "ON" : "OFF";
+    if (item == kLogAuto) return setting("log_upload") == "1" ? "ON" : "OFF";
+    if (item == kThreads) return setting_on("threads") ? "ON" : "OFF";
+    if (item == kGyroFire) return setting_on("gyro_fire") ? "ON" : "OFF";
+    if (item == kVSync) return setting_on("vsync") ? "ON" : "OFF";
+    if (item == kPresentDelay) return setting_on("present_delay") ? "ON" : "OFF";
+    if (item == kIntro) return setting_on("intro") ? "ON" : "OFF";
+    if (item == kPipboyZoom) return setting_on("pipboy_zoom") ? "ON" : "OFF";
     if (item == kGyroSens)
     {
         const std::string v = setting("gyro_sensitivity");
@@ -625,7 +643,7 @@ void status(const std::string& s)
 
 const char* next_graphics(int dir)
 {
-    static const char* const order[] = {"low", "medium", "high", "ultra"};
+    static const char* const order[] = {"low", "medium", "high", "ultra", "custom"};
     const std::string cur = setting("graphics");
     for (int i = 0; i < 4; ++i)
         if (cur == order[i]) return order[(i + (dir < 0 ? 3 : 1)) % 4];
@@ -689,6 +707,49 @@ void change_item(int dir)
         set_setting(key, v);
         status(std::string(kLabels[item]) + " sends " + upper(v));
     }
+    else if (item == kThreads)
+    {
+        const bool on = setting_on("threads");
+        set_setting("threads", on ? "0" : "1");
+        status(on ? "game threads off (restart to apply)"
+                  : "game threads on: AI, particles and Havok across 3 cores (restart to apply)");
+    }
+    else if (item == kVSync)
+    {
+        const bool on = setting_on("vsync");
+        set_setting("vsync", on ? "0" : "1");
+        status(on ? "vsync off (restart to apply)" : "vsync on (restart to apply)");
+    }
+    else if (item == kPipboyZoom)
+    {
+        const bool on = setting_on("pipboy_zoom");
+        set_setting("pipboy_zoom", on ? "0" : "1");
+        status(on ? "pip-boy zoom off (restart to apply)" : "pip-boy zoom on: fills the screen (restart to apply)");
+    }
+    else if (item == kIntro)
+    {
+        const bool on = setting_on("intro");
+        set_setting("intro", on ? "0" : "1");
+        status(on ? "intro plays at the next start" : "intro skipped at the next start");
+    }
+    else if (item == kPresentDelay)
+    {
+        const bool on = setting_on("present_delay");
+        set_setting("present_delay", on ? "0" : "1");
+        status(on ? "present delay off (one frame less latency)" : "present delay on (CPU/GPU overlap, one frame more latency)");
+    }
+    else if (item == kGyroFire)
+    {
+        const bool on = setting_on("gyro_fire");
+        set_setting("gyro_fire", on ? "0" : "1");
+        status(on ? "gyro on fire off (aim only)" : "gyro on fire on (aim and shoot)");
+    }
+    else if (item == kLogAuto)
+    {
+        const bool on = setting("log_upload") == "1";
+        set_setting("log_upload", on ? "0" : "1");
+        status(on ? "automatic log upload off" : "automatic log upload on (sent at the next start)");
+    }
     else if (item == kGyro)
     {
         const bool on = setting("gyro_aim") == "1";
@@ -699,7 +760,7 @@ void change_item(int dir)
     {
         int v = atoi(setting("gyro_sensitivity").c_str());
         if (v < 1 || v > 10) v = 5;
-        v = v % 10 + 1;
+        v = (v - 1 + (dir < 0 ? 9 : 1)) % 10 + 1;    // left lowers the number, right raises it
         char b[4];
         snprintf(b, sizeof b, "%d", v);
         set_setting("gyro_sensitivity", b);
@@ -725,8 +786,10 @@ void change_item(int dir)
     {
         const char* g = next_graphics(dir);
         set_setting("graphics", g);
-        status(std::string("graphics preset: ") + upper(g) + "  clocks " + clock_text(megaton_clocks_for(g)) +
-               " (restart the game to apply)");
+        status(!strcmp(g, "custom")
+                   ? "graphics preset: CUSTOM - the game's own Display menu decides (restart the game to apply)"
+                   : std::string("graphics preset: ") + upper(g) + "  clocks " + clock_text(megaton_clocks_for(g)) +
+                         " (restart the game to apply)");
     }
 }
 
@@ -768,7 +831,14 @@ void do_action()
         case kStatsShaders:
         case kStatsDisplay:
         case kGyro:
-        case kGyroSens: change_item(1); break;
+        case kGyroSens:
+        case kLogAuto:
+        case kThreads:
+        case kGyroFire:
+        case kVSync:
+        case kPresentDelay:
+        case kIntro:
+        case kPipboyZoom: change_item(1); break;
         case kBtnA:
         case kBtnB:
         case kBtnX:
@@ -800,6 +870,9 @@ void do_action()
         }
         case kTelemetry:
             if (g_host.save_telemetry) g_host.save_telemetry();
+            break;
+        case kLogUpload:
+            if (g_host.upload_log) g_host.upload_log();
             break;
         case kQuit:
             if (!g_quit_armed)
@@ -1032,9 +1105,9 @@ void draw_menu()
                 const int vw = text_width(2, v.c_str());
                 draw_text(px, W, H, W - 46 - vw, y, 2, vc, v.c_str());
             }
-            else if (it == kQuit || it == kScreenshot || it == kTelemetry || it == kMark || it == kSnapAB)
+            else if (it == kQuit || it == kScreenshot || it == kTelemetry || it == kMark || it == kSnapAB || it == kLogUpload)
             {
-                const char* hint = it == kQuit ? "A: EXIT" : it == kScreenshot || it == kSnapAB ? "A: RUN" : it == kMark ? "A: MARK" : "A: SAVE";
+                const char* hint = it == kQuit ? "A: EXIT" : it == kScreenshot || it == kSnapAB ? "A: RUN" : it == kMark ? "A: MARK" : it == kLogUpload ? "A: SEND" : "A: SAVE";
                 const int hw = text_width(2, hint);
                 draw_text(px, W, H, W - 46 - hw, y, 2, sel ? kInk : kPhosDim, hint);
             }
@@ -1048,21 +1121,26 @@ void draw_menu()
     if (g_tab == kTabGraphics)
     {
         const std::string cur = setting("graphics").empty() ? "low" : setting("graphics");
+        struct Entry { const char* name; std::string text; };
+        std::vector<Entry> list;
+        for (const MegatonClockPreset& c : kMegatonClockPresets) list.push_back({c.preset, clock_text(c)});
+        list.push_back({"custom", "game menu"});         // no overrides from us: the game's Display menu
         int iy = box_y + 140;
         draw_text(px, W, H, 56, iy, 2, kPhos, "CLOCKS BY PRESET (NEXT START)");
         iy += 20;
-        for (const MegatonClockPreset& c : kMegatonClockPresets)
+        for (size_t i = 0; i < list.size(); ++i)
         {
-            const bool active = cur == c.preset;
+            const int x = (i & 1) ? 500 : 56, y = iy + (int)(i / 2) * 17;
+            const bool active = cur == list[i].name;
             char line[64];
-            snprintf(line, sizeof line, "%-7s %s", upper(c.preset).c_str(), clock_text(c).c_str());
-            draw_text(px, W, H, 56, iy, 2, active ? kPhosHi : kPhosDim, line);
-            iy += 17;
+            snprintf(line, sizeof line, "%-7s %s", upper(list[i].name).c_str(), list[i].text.c_str());
+            draw_text(px, W, H, x, y, 2, active ? kPhosHi : kPhosDim, line);
         }
+        iy += (int)((list.size() + 1) / 2) * 17 + 4;
         char now[64];
         snprintf(now, sizeof now, "NOW     %u/%u/%u MHZ", g_stats.cpu_mhz, g_stats.gpu_mhz, g_stats.emc_mhz);
-        draw_text(px, W, H, 56, iy + 4, 2, kPhos, now);
-        draw_text(px, W, H, 56, iy + 21, 1, kPhosFaint, "MAX = THE CONSOLE'S STOCK MAXIMUM FOR THE MODE");
+        draw_text(px, W, H, 56, iy, 2, kPhos, now);
+        draw_text(px, W, H, 56, iy + 17, 1, kPhosFaint, "MAX = THE CONSOLE'S STOCK MAXIMUM FOR THE MODE");
     }
 
     // CONTROLS: how the mapper is used, at the bottom of the panel.

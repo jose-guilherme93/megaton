@@ -41,6 +41,7 @@ struct MegatonHost
     void (*update_get)(MegatonUpdateInfo* out);
     // logs: megaton.log and the archived sessions in logs/, in bytes (files), and their cap in MB
     void (*log_info)(uint64_t* current, uint64_t* archived, int* files, uint64_t* cap_mb);
+    void (*upload_log)();                 // send the logs to log_upload_url now
     // the version line in the header (build date, title)
     const char* title;
     const char* version;

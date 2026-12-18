@@ -41,3 +41,4 @@ void rvk_pipeline_cache_save();
 void rvk_set_aa(int mode);
 // caps the present rate (0 = no cap): a steady 30 is smoother than the 25-45 the game swings through
 void rvk_set_fps_limit(int fps);
+void rvk_set_present_delay(bool on);    // present the previous frame (one frame of latency, CPU/GPU overlap)

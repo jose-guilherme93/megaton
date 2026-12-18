@@ -26,6 +26,7 @@ void pal_input_script(const char* script);                       // FNV_INPUT_SC
 // fo3_memmgr.cpp: the sampled allocation-site trace (the mem_trace setting)
 void fnv_memmgr_trace(bool on);
 uint32_t fnv_memmgr_live();                                      // live blocks in the replaced allocator
+void fnv_memmgr_report_sites();                                  // print and clear the sampled allocation sites
 void pal_input_key(int dik, bool down);                         // host input: DIK_* scan code
 void pal_input_mouse(int dx, int dy, int dz, int button, bool down);   // button -1: movement only
 // text from the console's software keyboard (host_window_switch.cpp), typed into the game's text field on the game
@@ -93,6 +94,8 @@ uint64_t fnv_host_heap_used_mb();
 void host_profile_flush();
 //   the clocks the host set, in MHz (0 = unknown; the stats overlay shows them)
 extern uint32_t fnv_host_cpu_mhz, fnv_host_gpu_mhz, fnv_host_emc_mhz;
+//   busy percent of cores 0..2 over the last second (Switch: sampled from the kernel's idle tick count)
+extern uint32_t fnv_host_core_busy[3];
 //   the guest heap the game allocates from: bytes free / total (for the stats overlay)
 void fnv_host_guest_heap(uint64_t* free_mb, uint64_t* total_mb);
 //   guest allocation is about to fail: the platform layer may drop caches it can rebuild (pal_d3d9 sets this to

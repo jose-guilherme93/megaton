@@ -187,29 +187,7 @@ void log_stats(const char* why)
              (unsigned long long)(g_pal_mem[PAL_MEM_BUF] >> 20), (unsigned long long)(g_pal_mem[PAL_MEM_SOUND] >> 20),
              (unsigned long long)(g_pal_mem[PAL_MEM_VORBIS] >> 20));
     fnv_host_log(ln);
-    if (g_trace_on.load(std::memory_order_relaxed))
-    {
-        static TraceSite top[8];
-        {
-            std::lock_guard<std::mutex> lk(g_sites_mx);
-            memset(top, 0, sizeof top);
-            for (const TraceSite& t : g_sites)
-            {
-                if (!t.n) continue;
-                for (int k = 0; k < 8; ++k)
-                    if (t.n > top[k].n) { memmove(&top[k + 1], &top[k], sizeof(TraceSite) * (7 - k)); top[k] = t; break; }
-            }
-            memset(g_sites, 0, sizeof g_sites);
-        }
-        snprintf(ln, sizeof ln, "[memmgr] top allocation sites (sampled):");
-        fnv_host_log(ln);
-        for (const TraceSite& t : top)
-            if (t.n)
-            {
-                snprintf(ln, sizeof ln, "[memmgr]   %08x  %llu samples\n", t.ret, (unsigned long long)t.n);
-                fnv_host_log(ln);
-            }
-    }
+    fnv_memmgr_report_sites();
 #ifdef __SWITCH__
     // mallinfo's arena is what newlib has sbrk'd so far, which grows to meet demand and is therefore always about equal
     // to what is in use; the budget is the heap the process reserved at boot (FNV_HOST_HEAP_MB). That, not the arena, is
@@ -372,6 +350,32 @@ static void log_big_alloc(FnvCpu& s, uint32_t size)
 
 // public: host_window_switch.cpp, the mem_trace setting
 void fnv_memmgr_trace(bool on) { g_trace_on = on; }
+// The busiest sampled allocation sites, printed and cleared. The periodic stats call it, and the stall watchdog
+// calls it during a runaway loop (the periodic line cannot run while the game thread is stuck in it).
+void fnv_memmgr_report_sites()
+{
+    if (!g_trace_on.load(std::memory_order_relaxed)) return;
+    static TraceSite top[8];
+    {
+        std::lock_guard<std::mutex> lk(g_sites_mx);
+        memset(top, 0, sizeof top);
+        for (const TraceSite& t : g_sites)
+        {
+            if (!t.n) continue;
+            for (int k = 0; k < 8; ++k)
+                if (t.n > top[k].n) { memmove(&top[k + 1], &top[k], sizeof(TraceSite) * (7 - k)); top[k] = t; break; }
+        }
+        memset(g_sites, 0, sizeof g_sites);
+    }
+    fnv_host_log("[memmgr] top allocation sites (sampled):\n");
+    for (const TraceSite& t : top)
+        if (t.n)
+        {
+            char ln[96];
+            snprintf(ln, sizeof ln, "[memmgr]   %08x  %llu samples\n", t.ret, (unsigned long long)t.n);
+            fnv_host_log(ln);
+        }
+}
 
 // public: the stall watch reads it, to tell a slow load from a runaway loop
 uint32_t fnv_memmgr_live() { return (uint32_t)g_live.load(std::memory_order_relaxed); }

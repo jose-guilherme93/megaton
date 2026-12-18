@@ -820,11 +820,12 @@ void watch_boot(void*)
         // intro=1: the opening title cards answer to a key press, so tap Escape once they are on screen (by presented
         // frame, not by wall clock: the cards only appear after the game has loaded)
         if (!g_tap_intro && getenv("FNV_SKIP_INTRO")) g_tap_intro = true;
-        if (g_tap_intro)
+        if (g_tap_intro && g_pal_boot.stage < kBootMenu)
         {
-            // The opening cards (PLEASE STAND BY, Bethesda, legal) answer to a key press. Several keys and attempts:
-            // which one dismisses each card is not documented, and an attempt costs three frames of a held key.
-            static const int kKeys[] = {0x01, 0x39, 0x1c};   // DIK_ESCAPE, DIK_SPACE, DIK_RETURN
+            // The opening cards (PLEASE STAND BY, Bethesda, legal) answer to a key press and the game takes tens of
+            // seconds to reach them, so keep tapping until the main menu actually exists (stage kBootMenu) instead of
+            // six fixed attempts. Escape only: it dismisses the cards and cannot start a game if one lands after the
+            // menu appeared (Space/Return could activate New Game).
             static int taps = 0, held = 0;
             static uint64_t down_at = 0;
             const uint64_t fr = rvk_present_count();
@@ -836,12 +837,13 @@ void watch_boot(void*)
                     held = 0;
                 }
             }
-            else if (taps < 6 && fr >= 60u + 80u * (uint64_t)taps)
+            else if (taps < 400 && fr >= 30u + 45u * (uint64_t)taps)
             {
-                held = kKeys[taps % 3];
+                held = 0x01;                            // DIK_ESCAPE
                 pal_input_key(held, true);
                 down_at = fr ? fr : 1;
-                logf("[switch] intro: key %02x tap %d at frame %llu\n", held, taps + 1, (unsigned long long)fr);
+                if (taps < 8 || taps % 10 == 0)
+                    logf("[switch] intro: escape tap %d at frame %llu\n", taps + 1, (unsigned long long)fr);
                 ++taps;
             }
         }
@@ -1104,6 +1106,8 @@ void stall_watch(void*)
             in = false;
             continue;
         }
+        static bool traced = false;          // allocation-site sampling turned on for this stall
+        static int site_dumps = 0;
         if (!in)
         {
             in = true;
@@ -1111,6 +1115,8 @@ void stall_watch(void*)
             last_report = 0;
             live0 = fnv_memmgr_live();
             where.clear();
+            traced = false;
+            site_dumps = 0;
         }
         if (g_main_ht)
         {
@@ -1125,6 +1131,19 @@ void stall_watch(void*)
         }
         // while it lasts, one line a second with the same information: a run of these is the trace of the loop
         const double d = stall_ms() - t0;
+        // A freeze that keeps allocating is a runaway loop: sample the allocation sites and dump them, so the log
+        // names the loop (the periodic stats cannot run while the game thread is stuck inside it).
+        if (!traced && d > 15000.0 && fnv_memmgr_live() - live0 > 300000u)
+        {
+            traced = true;
+            fnv_memmgr_trace(true);
+            logf("[stall] runaway allocation: sampling allocation sites\n");
+        }
+        if (traced && site_dumps < 3 && d > 20000.0 + site_dumps * 15000.0)
+        {
+            ++site_dumps;
+            fnv_memmgr_report_sites();
+        }
         // A freeze that keeps creating blocks is a runaway loop, not a load: it will never finish and the console stays
         // locked. Say so and leave cleanly after a minute (the save on the card is untouched).
         if (d > 60000.0 && fnv_memmgr_live() - live0 > 2000000u)
@@ -1393,7 +1412,17 @@ void host_thread_place(int role)                     // 0 any thread, 1 the game
     static std::atomic<uint32_t> next{0};
     const uint32_t all = (uint32_t)p.mask, not_main = all & ~(1u << p.main);
     int ideal = role == 1 ? p.main : role == 2 ? p.renderer : p.others[next++ % p.others.size()];
-    uint32_t mask = role == 1 ? 1u << p.main : not_main;
+    // Each role gets its own core(s): the renderer used to share a mask with every game worker, so the two
+    // competed for the same core. The workers keep the remaining core(s).
+    uint32_t mask;
+    if (role == 1) mask = 1u << p.main;
+    else if (role == 2) mask = 1u << p.renderer;
+    else
+    {
+        mask = 0;
+        for (int c : p.others) mask |= 1u << c;
+    }
+    if (!mask) mask = not_main;
     Result r = svcSetThreadCoreMask(CUR_THREAD_HANDLE, ideal, mask);
     if (R_FAILED(r))
     {

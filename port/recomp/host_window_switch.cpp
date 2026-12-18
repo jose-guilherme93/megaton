@@ -8,6 +8,7 @@
 // Options: megaton.ini next to the NRO (written with the defaults on first start), read at start-up.
 // The in-game menu (L + R + D-pad up) changes the options, saves the telemetry bundle and takes screenshots.
 #include <malloc.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,11 +23,15 @@
 #include <switch/nvidia/gpu_channel.h>
 #include <switch/nvidia/map.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <map>
 #include <set>
 #include <string>
+#include <vector>
+
+#include <curl/curl.h>
 
 #define VK_USE_PLATFORM_VI_NN 1
 #include "pal.h"
@@ -38,6 +43,8 @@
 #include "megaton_updater.h"
 #include "megaton_perf.h"
 #include "megaton_clocks.h"
+
+uint32_t fnv_host_core_busy[3];                      // busy % of cores 0..2, refreshed once a second
 
 void host_flush_log();                              // host_posix.cpp
 void profiler_start(bool on);                       // host_posix.cpp
@@ -127,10 +134,42 @@ void open_audio()
 
 // ---- controller ------------------------------------------------------------------------------------------------------
 bool g_snap_ab_pending = false;              // armed by the menu's A/B tool, taken when it closes (the game runs again)
+
+// Per-core utilization: the kernel counts idle ticks per core, and only a thread running on that core can read
+// them, so this thread moves itself to each core once a second and takes the delta against the system tick.
+void core_sampler(void*)
+{
+    uint64_t idle_prev[3] = {};
+    bool have[3] = {};
+    uint64_t t_prev = armGetSystemTick();
+    for (;;)
+    {
+        svcSleepThread(1000000000ll);
+        const uint64_t now = armGetSystemTick();
+        for (int c = 0; c < 3; ++c)
+        {
+            if (R_FAILED(svcSetThreadCoreMask(CUR_THREAD_HANDLE, c, 1u << c))) continue;
+            uint64_t idle = 0;
+            if (R_FAILED(svcGetInfo(&idle, InfoType_IdleTickCount, CUR_PROCESS_HANDLE, 0))) continue;
+            if (have[c] && now > t_prev)
+            {
+                // The idle counter runs in CPU cycles; armGetSystemTick is the 19.2 MHz counter.
+                const uint64_t dt_ns = (now - t_prev) * 1000000000ull / armGetSystemTickFreq();
+                const uint64_t idle_ns = (idle - idle_prev[c]) * 1000ull / (fnv_host_cpu_mhz ? fnv_host_cpu_mhz : 1020);
+                fnv_host_core_busy[c] = (uint32_t)(idle_ns >= dt_ns ? 0 : 100 - idle_ns * 100 / dt_ns);
+            }
+            idle_prev[c] = idle;
+            have[c] = true;
+        }
+        t_prev = now;
+    }
+}
 // CONTROLS tab: what each face button sends (a/b/x/y), and gyro aim. apply_controls() (below) fills them.
 char g_face[4] = {'a', 'b', 'x', 'y'};
 bool g_gyro_on = false;
+bool g_gyro_fire = true;                      // also while shooting (ZR), not only aiming (ZL)
 int g_gyro_sens = 5;
+float g_gyro_fx = 0, g_gyro_fy = 0;           // smoothed angular velocity, for the aim
 HidSixAxisSensorHandle g_six[4];
 bool g_six_started = false;
 
@@ -179,8 +218,11 @@ void open_software_keyboard(bool pad_connected)
     pal_text_input(out);
 }
 
+void refresh_clock_display();                // the clock section: the stats must show the real rates
+
 void poll_pad()
 {
+    refresh_clock_display();
     padUpdate(&g_pad);
     const bool connected = padIsConnected(&g_pad);
     const u64 k = connected ? padGetButtons(&g_pad) : 0;
@@ -250,7 +292,8 @@ void poll_pad()
     // Gyro aim: only while aiming (ZL, the left trigger), where the game is in iron sights. The angular velocity
     // adds to the right stick (the camera): dead zone against drift, the CONTROLS sensitivity (1-10) as the scale.
     int16_t gyro_x = 0, gyro_y = 0;
-    if (g_gyro_on && g_six_started && (k & HidNpadButton_ZL))
+    const bool gyro_held = (k & HidNpadButton_ZL) || (g_gyro_fire && (k & HidNpadButton_ZR));
+    if (g_gyro_on && g_six_started && gyro_held)
     {
         HidSixAxisSensorState six{};
         const u64 style = padGetStyleSet(&g_pad);
@@ -265,15 +308,26 @@ void poll_pad()
         if (six.attributes & HidSixAxisSensorAttribute_IsConnected)
         {
             float yaw = six.angular_velocity.y, pitch = six.angular_velocity.x;
-            const float dz = 0.02f;                 // rad/s
+            const float dz = 0.002f;                // rad/s: only sensor rest noise is cut
             if (yaw > -dz && yaw < dz) yaw = 0;
             if (pitch > -dz && pitch < dz) pitch = 0;
-            const float scale = g_gyro_sens * 18000.0f;   // 3x the first version: it was too weak even at 10
-            const float gx = -yaw * scale, gy = pitch * scale;
+            // a short exponential filter, the feel of a console shooter's motion aim (BotW-like)
+            g_gyro_fx += (yaw - g_gyro_fx) * 0.18f;
+            g_gyro_fy += (pitch - g_gyro_fy) * 0.18f;
+            // Square-root response: a slow rotation must clear the game's own stick dead zone, which a linear
+            // mapping barely does. Small speeds are boosted, fast ones saturate.
+            auto axis = [](float v) {
+                const float m = fabsf(v) * g_gyro_sens;
+                const float out = sqrtf(m > 1.0f ? 1.0f : m) * 32767.0f;
+                return copysignf(out, v);
+            };
+            const float gx = -axis(g_gyro_fx), gy = axis(g_gyro_fy);
             gyro_x = (int16_t)(gx > 32767 ? 32767 : gx < -32768 ? -32768 : gx);
             gyro_y = (int16_t)(gy > 32767 ? 32767 : gy < -32768 ? -32768 : gy);
         }
     }
+    else
+        g_gyro_fx = g_gyro_fy = 0;                  // no carry-over into the next aim
     auto add = [](int16_t base, int16_t extra) {
         const int v = base + extra;
         return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
@@ -313,6 +367,8 @@ void apply_controls()
     g_face[3] = face("btn_y", 'y');
     const auto gy = g_settings.find("gyro_aim");
     g_gyro_on = gy != g_settings.end() && gy->second == "1";
+    const auto gf = g_settings.find("gyro_fire");
+    g_gyro_fire = gf == g_settings.end() || gf->second != "0";
     const auto gs = g_settings.find("gyro_sensitivity");
     g_gyro_sens = gs != g_settings.end() ? atoi(gs->second.c_str()) : 5;
     if (g_gyro_sens < 1 || g_gyro_sens > 10) g_gyro_sens = 5;
@@ -511,6 +567,7 @@ void load_settings()
     int fps_limit = 30;                              // present rate cap (default 30: the port is tuned for a flat 30 fps)
     std::string aa = "fxaa";                         // antialiasing of the picture: off | fxaa | fxaa+
     bool skip_intro = true;                          // start at the main menu instead of playing the intro movie
+    bool pipboy_zoom = false;                        // zoom the Pip-Boy camera so it fills the screen
     std::string snap_frames;                         // debugging: frames whose picture is written to screenshots/
     bool mem_trace = false;                          // debugging: sampled allocation sites in the periodic stats
     int perf_log = 1;                                // structured perf.jsonl: 0 off, 1 every 5 s, 2 every 1 s
@@ -521,14 +578,15 @@ void load_settings()
     g_settings = {{"show_fps", "0"},  {"profile", "0"},    {"graphics", "low"},
                   {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "all"},
                   {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}, {"fps_limit", "30"},
-                  {"aa", "fxaa"}, {"intro", "1"}, {"perf_log", "1"},
+                  {"aa", "fxaa"}, {"intro", "1"}, {"perf_log", "1"}, {"pipboy_zoom", "0"},
                   {"perf_shadows", "0"}, {"perf_grass", "0"}, {"perf_decals", "0"}, {"perf_water", "0"},
                   {"perf_lod", "2"}, {"perf_actors", "0"},
                   {"stats_fps", "1"}, {"stats_frame", "1"}, {"stats_gpu", "1"}, {"stats_mem", "1"},
                   {"stats_clocks", "1"}, {"stats_shaders", "1"}, {"stats_display", "1"},
                   {"snap_frames", ""}, {"mem_trace", "0"},
                   {"btn_a", "a"}, {"btn_b", "b"}, {"btn_x", "x"}, {"btn_y", "y"},
-                  {"gyro_aim", "0"}, {"gyro_sensitivity", "5"}};
+                  {"gyro_aim", "0"}, {"gyro_sensitivity", "5"}, {"gyro_fire", "1"},
+                  {"log_upload", "0"}, {"log_upload_url", ""}, {"log_upload_token", ""}, {"vsync", "1"}};
     bool stats = false;                              // the stats panel (frame time, GPU, heaps) over the game
     std::set<std::string> seen;                     // the options the file has
     if (FILE* f = fopen(path.c_str(), "r"))
@@ -553,6 +611,7 @@ void load_settings()
             if (!strcmp(key, "fps_limit")) fps_limit = v;
             if (!strcmp(key, "aa")) aa = val;                  // off | fxaa | fxaa+ (FXAA with sharpening)
             if (!strcmp(key, "intro")) skip_intro = v != 0;     // 0 plays the intro movie, 1 goes straight to the menu
+            if (!strcmp(key, "pipboy_zoom")) pipboy_zoom = v != 0;
             if (!strcmp(key, "snap_frames")) snap_frames = val; // e.g. 20,60,120,300: PNGs of those frames
             if (!strcmp(key, "mem_trace")) mem_trace = v != 0;
             if (!strcmp(key, "perf_log")) perf_log = v < 0 ? 0 : v > 2 ? 2 : v;
@@ -577,8 +636,9 @@ void load_settings()
                      "#   their texture and filtering cuts (the console's GPU has room; its CPU does not). high: the\n"
                      "#   game's defaults. ultra: its Very High preset (longest view distances, shadows, full water), the\n"
                      "#   most work for the CPU. low is the default on Switch 1 (it is where the frame rate holds).\n"
-                     "#   The preset also sets the clocks: low/medium stock, high/ultra GPU/EMC boost (the CPU stays\n"
-                     "#   at 1020 MHz).\ngraphics=low\n"},
+                     "#   custom: nothing of ours overrides the picture - the game's own Display menu and INIs\n"
+                     "#   decide (the PERF reductions are off in that mode). The preset also sets the clocks:\n"
+                     "#   low/medium stock, high/ultra CPU 1300 + GPU/EMC boost.\ngraphics=low\n"},
         {"frames_ahead", "# frames_ahead: how many frames the game may prepare while the screen is still being drawn: 2 is "
                          "smoother,\n#   1 has the least input delay\nframes_ahead=2\n"},
         {"threads", "# threads: 1 runs the game's AI, particles, blood and face animation on their own threads (the game's "
@@ -621,6 +681,17 @@ void load_settings()
                      "#   (ZL held; added to the right stick), 0 turns it off. gyro_sensitivity is 1-10. Also in\n"
                      "#   the CONTROLS tab.\ngyro_aim=0\n"},
         {"gyro_sensitivity", "gyro_sensitivity=5\n"},
+        {"gyro_fire", "# gyro_fire: 1 keeps the gyro aim active while shooting (ZR) too, not only while aiming (ZL).\n"
+                      "#   0 uses it only while aiming. Also in the CONTROLS tab.\ngyro_fire=1\n"},
+        {"log_upload", "# log_upload: 1 sends the previous session's log, the newest telemetry bundle and the\n"
+                       "#   running log to log_upload_url at start-up (X-Megaton-Token: log_upload_token). Off by\n"
+                       "#   default: nothing leaves the console unless you turn it on.\nlog_upload=0\n"},
+        {"log_upload_url", "log_upload_url=\n"},
+        {"log_upload_token", "log_upload_token=\n"},
+        {"vsync", "# vsync: 1 waits for the display (no tearing, but Present can block a refresh), 0 presents\n"
+                  "#   immediately and lets fps_limit pace the frames. Also in the GRAPHICS tab.\nvsync=1\n"},
+        {"pipboy_zoom", "# pipboy_zoom: 1 zooms the Pip-Boy so its screen fills the handheld display (its camera\n"
+                        "#   FOV goes 47 -> 33.6), 0 leaves it. Also in the GRAPHICS tab.\npipboy_zoom=0\n"},
         {"perf_log", "# perf_log: structured performance log for tuning: 1 (default) writes perf.jsonl next to\n"
                      "#   megaton.log every 5 s (fps, frame-time percentiles, where the time went, memory), 2 every 1 s,\n"
                      "#   0 turns it off. Mark scene in the launcher splits it into benchmark segments;\n"
@@ -707,9 +778,13 @@ void load_settings()
         "bUseWaterReflections:Water=1;bUseWaterReflectionBlur:Water=1;bUseWaterDisplacements:Water=0;"
         "bUseWaterDepth:Water=1;iWaterReflectWidth:Water=1024;iWaterReflectHeight:Water=1024;iWaterBlurAmount:Water=4;"
         "bAutoWaterSilhouetteReflections:Water=0;bForceHighDetailReflections:Water=1";
+    // The game's own worker threads plus its thread-pool size: the console gives this process 3 cores and the game's
+    // default INIs ask for 2 (iNumHWThreads) and 1 Havok thread. 3 and 2 keep the workers fed without piling every
+    // thread on one core.
     static const char* const kThreads =
         "bUseThreadedAI:General=1;bUseThreadedMorpher:General=1;bUseThreadedBlood:General=1;"
-        "bUseThreadedParticleSystem:General=1;bUseThreadedTempEffects:General=1";
+        "bUseThreadedParticleSystem:General=1;bUseThreadedTempEffects:General=1;"
+        "iNumHWThreads:General=3;iNumHavokThreads:General=2";
     // the PERF tab's reductions come BEFORE the preset: ini_lookup answers with the first matching override, so the
     // first entry wins and these must precede the preset's own values for the same keys.
     std::string perf_ini;
@@ -735,11 +810,22 @@ void load_settings()
     // High dynamic range stays off: the Switch has no HDR display, and its FP16 render targets
     // (1280x720 A16B16G16R16F = 7 MB each) are what ran the host heap out on the heavy Rivet City save.
     std::string ini = "bDoHighDynamicRange:BlurShaderHDR=0";
-    if (!perf_ini.empty()) ini += ";" + perf_ini;
-    const std::string preset = graphics == "low" ? kLow : graphics == "medium" ? kMedium : graphics == "high" ? kHigh
-                            : graphics == "ultra" ? kUltra : "";
-    if (!preset.empty()) ini += std::string(ini.empty() ? "" : ";") + preset;
-    if (threads) ini += std::string(ini.empty() ? "" : ";") + kThreads;
+    // custom: the game's own Display menu and INIs decide the picture; nothing of ours overrides them (the two
+    // known-bad effects still stay off)
+    const bool custom = graphics == "custom";
+    if (custom)
+        ini += ";bUseWaterDisplacements:Water=0";
+    else
+    {
+        if (!perf_ini.empty()) ini += ";" + perf_ini;
+        const std::string preset = graphics == "low" ? kLow : graphics == "medium" ? kMedium
+                                : graphics == "high" ? kHigh : graphics == "ultra" ? kUltra : "";
+        if (!preset.empty()) ini += ";" + preset;
+    }
+    if (threads) { ini += ";"; ini += kThreads; }
+    // the Pip-Boy camera at 47 degrees fills only the middle of the screen on a handheld: 47 / 1.2 zooms it 1.2x
+    // (1.4 cut the Pip-Boy's corners)
+    if (pipboy_zoom) ini += ";fPipboy1stPersonFOV:Display=39.2";
     // the intro movie: the game reads SIntroSequence when it starts and plays that .bik before the main menu; empty
     // means none. It is also the first thing that takes a few seconds (a DirectShow graph and a 3 s stall).
     // Fallout 3 keeps the opening movie in sIntroMovie, not SIntroSequence (which is empty in its own INI), and
@@ -855,7 +941,7 @@ void raise_clocks()
     // The graphics preset carries the clock profile (megaton_clocks.h): the CPU cap is the same table the launcher
     // shows. GPU/EMC caps are clamped to the mode's stock rates so a preset never downclocks below them.
     const std::string preset = clock_graphics();
-    const MegatonClockPreset& clk = megaton_clocks_for(preset.c_str());
+    const MegatonClockPreset& clk = megaton_clocks_for(preset == "custom" ? "low" : preset.c_str());
     const uint32_t gpu_cap = clk.gpu_mhz ? (clk.gpu_mhz > (docked ? 768u : 384u) ? clk.gpu_mhz : (docked ? 768u : 384u))
                                         : (docked ? 768u : 384u);
     const uint32_t emc_cap = clk.emc_mhz ? (clk.emc_mhz > (docked ? 1600u : 1331u) ? clk.emc_mhz : (docked ? 1600u : 1331u))
@@ -887,6 +973,25 @@ void reapply_clocks()
                  after / 1000000u);
         fnv_host_log(m);
     }
+}
+
+// The stats overlay must show the real clocks, not only what was set at start-up: an external tool (sys-clk), a
+// dock/undock or a HOME suspend can change them afterwards. Once a second, ask the open clkrst sessions.
+void refresh_clock_display()
+{
+    static std::chrono::steady_clock::time_point last{};
+    const auto now = std::chrono::steady_clock::now();
+    if (last.time_since_epoch().count() && std::chrono::duration<double>(now - last).count() < 1.0) return;
+    last = now;
+    uint32_t mhz[3] = {fnv_host_cpu_mhz, fnv_host_gpu_mhz, fnv_host_emc_mhz};
+    for (int i = 0; i < 3; ++i)
+    {
+        uint32_t v = 0;
+        if (g_clk[i].open && R_SUCCEEDED(clkrstGetClockRate(&g_clk[i].s, &v)) && v) mhz[i] = v / 1000000u;
+    }
+    fnv_host_cpu_mhz = mhz[0];
+    fnv_host_gpu_mhz = mhz[1];
+    fnv_host_emc_mhz = mhz[2];
 }
 
 } // namespace
@@ -997,6 +1102,123 @@ static Framebuffer g_dev_fb;
 static bool g_dev_fb_on = false;
 #endif
 // menu callbacks/settings shared by the Vulkan path and the dev software-framebuffer path
+// ---- optional log upload --------------------------------------------------------------------------------------------
+// log_upload=1 sends the previous session's log (logs/), the newest telemetry bundle and the running megaton.log to
+// log_upload_url (with X-Megaton-Token when log_upload_token is set), so the developer sees the logs without a USB
+// cable. Off by default: nothing leaves the console unless the user turns it on.
+struct UploadJob { std::string url, token; };
+size_t upload_read(char* ptr, size_t size, size_t nmemb, void* userdata)
+{
+    return fread(ptr, 1, size * nmemb, (FILE*)userdata);
+}
+int upload_seek(void* userdata, curl_off_t off, int origin)
+{
+    return fseeko((FILE*)userdata, (off_t)off, origin);
+}
+
+// Every install gets its own token (the server keeps an allow-list): generated once from the console's CSPRNG and
+// stored in megaton.ini.
+void ensure_log_token()
+{
+    const auto it = g_settings.find("log_upload_token");
+    if (it != g_settings.end() && !it->second.empty()) return;
+    u8 rnd[16] = {};
+    bool ok = false;
+    if (R_SUCCEEDED(csrngInitialize()))
+    {
+        ok = R_SUCCEEDED(csrngGetRandomBytes(rnd, sizeof rnd));
+        csrngExit();
+    }
+    if (!ok)
+    {
+        const uint64_t t = svcGetSystemTick();
+        memcpy(rnd, &t, sizeof t);
+        const uintptr_t a = (uintptr_t)&rnd;
+        memcpy(rnd + 8, &a, sizeof a);
+    }
+    static const char digits[] = "0123456789abcdef";
+    char hex[33];
+    for (int i = 0; i < 16; ++i) { hex[2 * i] = digits[rnd[i] >> 4]; hex[2 * i + 1] = digits[rnd[i] & 15]; }
+    hex[32] = 0;
+    settings_set("log_upload_token", hex);
+    fnv_host_log("[upload] generated this install's log token (megaton.ini)\n");
+}
+
+void upload_thread(void*)
+{
+    std::string url, token;
+    {
+        const auto u = g_settings.find("log_upload_url");
+        if (u != g_settings.end()) url = u->second;
+        const auto t = g_settings.find("log_upload_token");
+        if (t != g_settings.end()) token = t->second;
+    }
+    if (url.empty())
+    {
+        megaton_status(("log upload: set log_upload_url in megaton.ini; token " +
+                        (token.empty() ? std::string("(none)") : token)).c_str());
+        return;
+    }
+    if (url.back() != '/') url += '/';
+    std::vector<std::string> files;
+    std::vector<std::string> names;
+    // the previous session's log (and hang dump) archived at boot
+    if (pal_fs_list((g_game_dir + "/logs").c_str(), names) && !names.empty())
+    {
+        std::sort(names.begin(), names.end());
+        files.push_back(g_game_dir + "/logs/" + names.back());
+    }
+    // the newest telemetry bundle
+    names.clear();
+    if (pal_fs_list((g_game_dir + "/telemetry").c_str(), names) && !names.empty())
+    {
+        std::sort(names.begin(), names.end());
+        const std::string dir = g_game_dir + "/telemetry/" + names.back();
+        std::vector<std::string> inside;
+        if (pal_fs_list(dir.c_str(), inside))
+            for (const std::string& n : inside) files.push_back(dir + "/" + n);
+    }
+    files.push_back(g_game_dir + "/megaton.log");
+    int ok = 0, bad = 0;
+    for (const std::string& path : files)
+    {
+        FILE* f = fopen(path.c_str(), "rb");
+        if (!f) continue;
+        struct stat st;
+        if (stat(path.c_str(), &st) || S_ISDIR(st.st_mode)) { fclose(f); continue; }
+        CURL* c = curl_easy_init();
+        if (!c) { fclose(f); ++bad; continue; }
+        struct curl_slist* headers = nullptr;
+        if (!token.empty()) headers = curl_slist_append(headers, ("X-Megaton-Token: " + token).c_str());
+        const std::string name = path.substr(path.find_last_of('/') + 1);
+        curl_easy_setopt(c, CURLOPT_URL, (url + name).c_str());
+        curl_easy_setopt(c, CURLOPT_UPLOAD, 1L);
+        curl_easy_setopt(c, CURLOPT_READFUNCTION, upload_read);
+        curl_easy_setopt(c, CURLOPT_READDATA, f);
+        curl_easy_setopt(c, CURLOPT_SEEKFUNCTION, upload_seek);
+        curl_easy_setopt(c, CURLOPT_SEEKDATA, f);
+        curl_easy_setopt(c, CURLOPT_INFILESIZE_LARGE, (curl_off_t)st.st_size);
+        curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
+        curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 8L);
+        curl_easy_setopt(c, CURLOPT_TIMEOUT, 60L);
+        curl_easy_setopt(c, CURLOPT_FAILONERROR, 1L);
+        curl_easy_setopt(c, CURLOPT_USERAGENT, "Megaton-Switch");
+        const CURLcode r = curl_easy_perform(c);
+        long http = 0;
+        curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &http);
+        if (headers) curl_slist_free_all(headers);
+        curl_easy_cleanup(c);
+        fclose(f);
+        char m[240];
+        snprintf(m, sizeof m, "[upload] %s: %s (http %ld)", name.c_str(), curl_easy_strerror(r), http);
+        fnv_host_log((std::string(m) + "\n").c_str());
+        if (r == CURLE_OK) ++ok; else ++bad;
+    }
+    char m[128];
+    snprintf(m, sizeof m, "log upload: %d sent, %d failed", ok, bad);
+    megaton_status(m);
+}
+
 // The launcher's LOG SIZE row: the running log and the archived sessions (host_posix.cpp keeps them under logs/).
 // Cached for a couple of seconds: the row is redrawn whenever the menu is, and the folder lives on the SD card.
 void log_info(uint64_t* current, uint64_t* archived, int* files, uint64_t* cap_mb)
@@ -1044,11 +1266,16 @@ static void init_menu_host()
     static std::string g_menu_version;
     g_menu_version = ver;
     static const MegatonHost menu_host{settings_get, settings_set, save_telemetry, take_screenshot, mark_scene, snap_ab, quit_to_home,
-                                       megaton_update_action, megaton_update_get, log_info, "MEGATON",
+                                       megaton_update_action, megaton_update_get, log_info, [] { fnv_host_spawn_stack(upload_thread, nullptr, 1u << 20); }, "MEGATON",
                                        g_menu_version.c_str()};
     perf_log_meta("version", g_menu_version.c_str());
     megaton_bind(menu_host);
     megaton_update_init(g_game_dir.c_str());
+    ensure_log_token();                            // per install, before any upload
+    // opt-in: push this console's logs to the developer's server (curl is initialized by the updater above)
+    const char* upload = settings_get("log_upload");
+    if (upload && *upload && strcmp(upload, "0") && settings_get("log_upload_url")[0])
+        fnv_host_spawn_stack(upload_thread, nullptr, 1u << 20);
 }
 #ifdef MEGATON_DEV_LAUNCHER_ONLY
 // developer-only emulator boot with the game present but no Vulkan: apply megaton.ini and prepare the menu/update host
@@ -1067,6 +1294,22 @@ bool host_window_open()
 #endif
         raise_clocks();     // handheld maxima by default (see the clock section above)
     fnv_host_log("[switch] window: clocks done\n");
+    // VSYNC is read straight from megaton.ini: the swapchain is built inside rvk_init below, before load_settings.
+    {
+        std::string ini = fnv_host_exe_path();
+        ini = ini.substr(0, ini.find_last_of('/')) + "/megaton.ini";
+        int vsync = 1;
+        if (FILE* f = fopen(ini.c_str(), "r"))
+        {
+            char line[160];
+            while (fgets(line, sizeof line, f))
+                if (sscanf(line, " vsync = %d", &vsync) == 1) break;
+            fclose(f);
+        }
+        if (!vsync) setenv("FNV_NO_VSYNC", "1", 1);
+        else unsetenv("FNV_NO_VSYNC");
+        fnv_host_log(vsync ? "[switch] vsync on\n" : "[switch] vsync off (the frame limiter paces)\n");
+    }
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&g_pad);
     // six-axis sensors for the gyro aim (CONTROLS tab): handheld, Pro Controller, detached Joy-Cons
@@ -1138,6 +1381,7 @@ bool host_window_open()
     pal_d3d_enable_ring(64u << 20);
     fnv_host_log("[switch] draw ring ready\n");
     fnv_host_spawn_stack(renderer_thread, nullptr, 4u << 20);
+    fnv_host_spawn_stack(core_sampler, nullptr, 1u << 20);
 #ifdef FNV_PGO_GEN
     // a training build writes its counters while the game runs, so a crash does not lose the whole session
     fnv_host_spawn_stack([](void*) {

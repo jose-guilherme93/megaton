@@ -28,6 +28,9 @@
 #include <algorithm>
 #include <chrono>
 #include <atomic>
+#ifdef __SWITCH__
+#include <switch/arm/counter.h>
+#endif
 #include <map>
 #include <memory>
 #include <mutex>
@@ -182,6 +185,14 @@ VkExtent2D g_swap_extent;
 std::vector<VkImageView> g_swap_views;            // one per swapchain image, for the passes that render into it
 std::vector<VkImage> g_swap_images;
 std::vector<VkSemaphore> g_swap_done;         // per swapchain image: rendering finished, presentable
+// One frame of present latency (PRESENT DELAY): the frame submitted last time is presented now, so the CPU records
+// the next frame while the GPU still draws this one. vkQueuePresentKHR then usually finds the work done instead of
+// blocking the renderer for the whole GPU frame (measured: present was ~19 ms, the GPU frame time).
+struct PendingPresent { VkSemaphore sem = VK_NULL_HANDLE; uint32_t idx = 0; bool valid = false; };
+PendingPresent g_pending_present;
+// Off: enabling it made vkAcquireNextImageKHR fail with a device-lost after the first frame (image starvation).
+// The code is kept for a later try with a deeper swapchain, but nothing turns it on.
+std::atomic<bool> g_present_delay{false};
 std::atomic<bool> g_swap_dirty{false};
 std::atomic<uint32_t> g_win_w{1280}, g_win_h{720};
 
@@ -1688,8 +1699,20 @@ void ensure_room(uint32_t vtx_bytes)
     if (F().vtx_used + vtx_bytes + 64 > kVertexArena || F().uni_used + uni > kUniformArena) flush_wait();
 }
 
+// Where the per-draw CPU time goes (reported every 600 frames): setup (shaders, pipeline, dynamic state),
+// descriptors (building and pushing them) and geometry (vertex buffers, the draw call).
+uint64_t g_draw_ns[4];                      // setup, descriptors, geometry, total
+uint32_t g_draw_count;
+uint64_t now_ns()
+{
+    return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
 void draw(uint32_t op, const uint32_t* w, const uint8_t* data)
 {
+    const uint64_t t0 = now_ns();
     auto vi = g_sh.find(g_vs), pi = g_sh.find(g_ps);
     if (vi == g_sh.end() || pi == g_sh.end() || !vi->second->ok || !pi->second->ok)
     {
@@ -1818,6 +1841,8 @@ void draw(uint32_t op, const uint32_t* w, const uint8_t* data)
     g_dyn = n;
     g_dyn_valid = true;
 
+    const uint64_t t1 = now_ns();
+    g_draw_ns[0] += t1 - t0;
     // descriptors: constants (reuploaded when they changed) and samplers
     VkWriteDescriptorSet wr[22];
     VkDescriptorBufferInfo cbi[2];
@@ -1885,6 +1910,8 @@ void draw(uint32_t op, const uint32_t* w, const uint8_t* data)
         }
     }
     p_vkCmdPushDescriptorSetKHR(g_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipe_layout, 0, nw, wr);
+    const uint64_t t2 = now_ns();
+    g_draw_ns[1] += t2 - t1;
 
     // vertex buffers
     VkBuffer vbs[17];
@@ -1917,6 +1944,10 @@ void draw(uint32_t op, const uint32_t* w, const uint8_t* data)
         vkCmdDrawIndexed(g_cmd, count, instances, start, base_vertex, 0);
     }
     else vkCmdDraw(g_cmd, count, instances, up ? 0 : start, 0);
+    const uint64_t t3 = now_ns();
+    g_draw_ns[2] += t3 - t2;
+    g_draw_ns[3] += t3 - t0;
+    ++g_draw_count;
 }
 
 // ---- stretch, fill, present ----------------------------------------------------------------------------------------
@@ -1971,6 +2002,7 @@ void color_fill(const uint32_t* w)
 void create_swapchain()
 {
     vkDeviceWaitIdle(g_dev);
+    g_pending_present.valid = false;         // its semaphore is destroyed below: one frame may be lost on a resize
     VkSurfaceCapabilitiesKHR caps;
     VKC(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_phys, g_surface, &caps));
     uint32_t n = 0;
@@ -2630,6 +2662,25 @@ void screenshot_request(const char* path)
     g_snap_path = path ? path : "";
 }
 
+// command-stream cost counters (defined with exec(), reported below)
+extern uint64_t g_op_ticks[64];
+extern uint32_t g_op_calls[64];
+const char* op_name(uint32_t op);
+double op_ns(uint64_t ticks);
+
+void present_image(VkSemaphore sem, uint32_t image)
+{
+    VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    pi.waitSemaphoreCount = 1;
+    pi.pWaitSemaphores = &sem;
+    pi.swapchainCount = 1;
+    pi.pSwapchains = &g_swapchain;
+    pi.pImageIndices = &image;
+    VkResult pr = vkQueuePresentKHR(g_queue, &pi);
+    if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) g_swap_dirty = true;
+    else if (pr != VK_SUCCESS) report_gpu_lost("vkQueuePresentKHR", pr);
+}
+
 void present()
 {
     // Frame-time histogram for the perf log: max frame and how many ran past 40 / 60 ms in this 5 s window.
@@ -2800,15 +2851,16 @@ void present()
     VKC(vkQueueSubmit(g_queue, 1, &si, F().fence));
     if (have)
     {
-        VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-        pi.waitSemaphoreCount = 1;
-        pi.pWaitSemaphores = &g_swap_done[idx];
-        pi.swapchainCount = 1;
-        pi.pSwapchains = &g_swapchain;
-        pi.pImageIndices = &idx;
-        VkResult pr = vkQueuePresentKHR(g_queue, &pi);
-        if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) g_swap_dirty = true;
-        else if (pr != VK_SUCCESS) report_gpu_lost("vkQueuePresentKHR", pr);
+        if (g_present_delay.load(std::memory_order_relaxed))
+        {
+            if (g_pending_present.valid) present_image(g_pending_present.sem, g_pending_present.idx);
+            g_pending_present = {g_swap_done[idx], idx, true};
+        }
+        else
+        {
+            if (g_pending_present.valid) { present_image(g_pending_present.sem, g_pending_present.idx); g_pending_present.valid = false; }
+            present_image(g_swap_done[idx], idx);
+        }
     }
     __atomic_add_fetch(&g_ring->frames_done, 1, __ATOMIC_RELEASE);
     pal_frame_done_notify();
@@ -2823,7 +2875,33 @@ void present()
              (unsigned long long)g_pipe_evicted, g_arena_max[0] >> 10, g_arena_max[1] >> 10, g_arena_max[2] >> 10,
              g_arena_flush[0], g_arena_flush[1], g_arena_flush[2]);
     if (n % 600 == 0)
+    {
         for (int i = 0; i < 3; ++i) { g_arena_max[i] = 0; g_arena_flush[i] = 0; }
+        if (g_draw_count)
+            rlog("[vk] draw cost: %u draws, avg us: setup %llu, descriptors %llu, geometry %llu, total %llu\n",
+                 g_draw_count, (unsigned long long)(g_draw_ns[0] / g_draw_count / 1000),
+                 (unsigned long long)(g_draw_ns[1] / g_draw_count / 1000),
+                 (unsigned long long)(g_draw_ns[2] / g_draw_count / 1000),
+                 (unsigned long long)(g_draw_ns[3] / g_draw_count / 1000));
+        for (int i = 0; i < 4; ++i) g_draw_ns[i] = 0;
+        g_draw_count = 0;
+        // per-opcode CPU time: the part of the renderer that draw() does not cover
+        {
+            struct OpRow { uint64_t ticks; uint32_t calls; int op; };
+            OpRow ops[33];
+            for (int i = 0; i < 33; ++i) ops[i] = {g_op_ticks[i], g_op_calls[i], i};
+            std::sort(ops, ops + 33, [](const OpRow& a, const OpRow& b) { return a.ticks > b.ticks; });
+            std::string line = "[vk] op cost:";
+            for (int i = 0; i < 8 && ops[i].ticks; ++i)
+            {
+                char part[64];
+                snprintf(part, sizeof part, " %s %.0fms/%u", op_name(ops[i].op), op_ns(ops[i].ticks) / 1e6, ops[i].calls);
+                line += part;
+            }
+            rlog("%s\n", line.c_str());
+            for (int i = 0; i < 33; ++i) { g_op_ticks[i] = 0; g_op_calls[i] = 0; }
+        }
+    }
     if (n % 600 == 0 || n == 1)
     {
         VkDeviceSize total = 0;
@@ -2856,12 +2934,13 @@ void present()
                 rlog("[perf] %.1f fps; renderer waits for the game %.0f%%, for vsync %.0f%%, for the GPU %.0f%%, works %.0f%%; "
                      "game main thread sleeps %.0f%%, waits on other threads %.0f%%, in the platform layer %.0f%% (D3D9, files, sound; "
                      "includes the sleeps and waits); game waits in Present %.0f%% (%u frames ahead); GPU busy %.2f ms a frame; "
-                     "frame max %.0f ms, %u over 40 ms, %u over 60 ms\n",
+                     "frame max %.0f ms, %u over 40 ms, %u over 60 ms; cores %u/%u/%u%%\n",
                      g_perf.frames / span, 100 * g_perf.idle / span, 100 * g_perf.acquire / span, 100 * g_perf.gpu / span,
                      100 * (span - g_perf.idle - g_perf.acquire - g_perf.gpu) / span, main_idle[0] / span / 1e4,
                      main_idle[1] / span / 1e4, platform_ns / span / 1e7, 100 * present_share,
                      pal_frames_ahead(), gpu_ms, g_perf.max_frame * 1e3, (unsigned)g_perf.slow40,
-                     (unsigned)g_perf.slow60);
+                     (unsigned)g_perf.slow60, fnv_host_core_busy[0], fnv_host_core_busy[1],
+                     fnv_host_core_busy[2]);
             if (perf_log_on())
             {
                 PerfFrameStats fs;
@@ -2927,8 +3006,36 @@ void present()
 }
 
 // ---- packets ---------------------------------------------------------------------------------------------------------
+// Per-op CPU time in the command stream, reported every 600 frames: where the renderer's time goes besides draw().
+uint64_t g_op_ticks[64];
+uint32_t g_op_calls[64];
+const char* const kOpNames[33] = {
+    "wrap", "create_texture", "destroy", "upload_texture", "create_buffer", "upload_buffer", "create_shader",
+    "create_decl", "render_state", "sampler_state", "set_texture", "set_shader", "shader_const", "set_stream",
+    "set_indices", "set_decl", "set_fvf", "set_target", "set_depth", "viewport", "scissor", "clear", "draw",
+    "draw_indexed", "draw_up", "draw_indexed_up", "stretch", "present", "stream_freq", "color_fill",
+    "tex_stage_state", "resize", "set_transform"};
+const char* op_name(uint32_t op) { return op < 33 ? kOpNames[op] : "?"; }
+uint64_t op_now()
+{
+#ifdef __SWITCH__
+    return armGetSystemTick();                  // mrs cntpct_el0: a few cycles, cheap enough per command
+#else
+    return (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count();
+#endif
+}
+double op_ns(uint64_t ticks)
+{
+#ifdef __SWITCH__
+    return (double)ticks * 1e9 / (double)armGetSystemTickFreq();
+#else
+    return (double)ticks;
+#endif
+}
+
 void exec(uint32_t op, const uint32_t* w, const uint8_t* data, uint32_t len)
 {
+    const uint64_t t0 = op_now();
     switch (op)
     {
     case OP_CREATE_TEXTURE: create_texture(w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]); break;
@@ -3003,6 +3110,11 @@ void exec(uint32_t op, const uint32_t* w, const uint8_t* data, uint32_t len)
     case OP_RESIZE: end_rendering(); create_texture(1, 3, 22, w[0], w[1], 1, 1, 1); break;
     case OP_TEX_STAGE_STATE: case OP_SET_TRANSFORM: break;
     default: warn_once("unknown ring op " + std::to_string(op));
+    }
+    if (op < 64)
+    {
+        g_op_ticks[op] += op_now() - t0;
+        ++g_op_calls[op];
     }
 }
 
@@ -3326,6 +3438,7 @@ void rvk_run()
 void rvk_show_fps(bool on) { hud_set(on); }
 void rvk_screenshot(const char* path) { screenshot_request(path); }
 void rvk_set_fps_limit(int fps) { g_fps_limit = fps; }
+void rvk_set_present_delay(bool on) { g_present_delay = on; }
 
 // antialiasing: 0 off, 1 FXAA, 2 FXAA + sharpening
 void rvk_set_aa(int mode) { g_aa_mode = mode < 0 ? 0 : mode > 2 ? 2 : mode; }
