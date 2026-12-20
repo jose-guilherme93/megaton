@@ -988,6 +988,7 @@ void dv_SetTexture(FnvCpu& s)
     uint32_t i = stage_index(A(1));
     if (i >= 20) RET(D3DERR_INVALIDCALL, 3);
     uint32_t o = A(2);
+    if (d->tex[i] == o) RET(0, 3);          // already bound: the AddRef/Release below would cancel out
     if (o) ++M32(o + 8);
     if (d->tex[i]) { uint32_t old = d->tex[i]; if (!release(old)) { Tex* t = (Tex*)com_host(old); destroy_tex(t); } }
     d->tex[i] = o;
@@ -998,7 +999,11 @@ void dv_GetTextureStageState(FnvCpu& s) { Device* d = D(s); M32(A(3)) = A(1) < 8
 void dv_SetTextureStageState(FnvCpu& s)
 {
     Device* d = D(s);
-    if (A(1) < 8 && A(2) < 33) { d->tss[A(1)][A(2)] = A(3); emit(OP_TEX_STAGE_STATE, {A(1), A(2), A(3)}); }
+    if (A(1) < 8 && A(2) < 33 && d->tss[A(1)][A(2)] != A(3))
+    {
+        d->tss[A(1)][A(2)] = A(3);
+        emit(OP_TEX_STAGE_STATE, {A(1), A(2), A(3)});
+    }
     RET(0, 4);
 }
 void dv_GetSamplerState(FnvCpu& s) { Device* d = D(s); uint32_t i = stage_index(A(1)); M32(A(3)) = i < 20 && A(2) < 14 ? d->ss[i][A(2)] : 0; RET(0, 4); }
@@ -1211,7 +1216,7 @@ void dv_GetStreamSource(FnvCpu& s)
 void dv_SetStreamSourceFreq(FnvCpu& s)
 {
     Device* d = D(s);
-    if (A(1) < 16) { d->stream_freq[A(1)] = A(2); emit(OP_STREAM_FREQ, {A(1), A(2)}); }
+    if (A(1) < 16 && d->stream_freq[A(1)] != A(2)) { d->stream_freq[A(1)] = A(2); emit(OP_STREAM_FREQ, {A(1), A(2)}); }
     RET(0, 3);
 }
 void dv_GetStreamSourceFreq(FnvCpu& s) { M32(A(2)) = A(1) < 16 ? D(s)->stream_freq[A(1)] : 1; RET(0, 3); }
