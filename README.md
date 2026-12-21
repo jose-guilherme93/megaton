@@ -76,7 +76,6 @@ of Fallout 3 GOTY (PC 1.7.0.3, patched with the Fallout Anniversary Patcher) on 
    - **FPS counter**, **Stats overlay** — on/off diagnostics.
    - **Frame limit** — off / **30** / 60. **30 is the default and recommended setting** for a flat 30 fps.
    - **Antialiasing** — off / FXAA / FXAA + sharpening.
-   - **Skip intro** — on by default.
    - **Graphics preset** — low / medium / **high** / ultra. Applies at the next start. Default is **medium** (best
      balance for 30 fps); **high** and **ultra** also run but do more CPU work.
    - **Take screenshot**, **Save telemetry**, **Quit to home menu**.
