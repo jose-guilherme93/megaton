@@ -599,9 +599,35 @@ struct DynState
 DynState g_dyn;
 bool g_dyn_valid;
 
+// What the last draw bound: vertex buffers, index buffer and pushed descriptors. A saloon frame is ~1800
+// draws, and vkCmdBindVertexBuffers2 / vkCmdBindIndexBuffer / vkCmdPushDescriptorSetKHR were issued for every
+// one of them even when nothing had changed. One entry per argument, compared exactly (no hash): rebinding
+// only when a value actually differs.
+struct DrawBound
+{
+    bool valid = false;
+    uint32_t nvbs = 0;
+    VkBuffer vbs[17];
+    VkDeviceSize offs[17], strides[17];
+    VkBuffer ib = VK_NULL_HANDLE;
+    VkDeviceSize ib_off = 0;
+    VkIndexType ib_type = VK_INDEX_TYPE_UINT16;
+    struct Desc
+    {
+        uint32_t binding, count, type;
+        VkSampler sampler;
+        VkImageView view;
+        VkBuffer buf;
+        VkDeviceSize off, range;
+    } desc[22];
+    uint32_t ndesc = 0;
+};
+DrawBound g_bound;
+
 void begin_cmd()
 {
     g_dyn_valid = false;
+    g_bound.valid = false;
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VKC(vkResetCommandPool(g_dev, F().pool, 0));
@@ -1849,6 +1875,7 @@ void draw(uint32_t op, const uint32_t* w, const uint8_t* data)
     VkWriteDescriptorSet wr[22];
     VkDescriptorBufferInfo cbi[2];
     VkDescriptorImageInfo ii[20];
+    DrawBound::Desc nd[22];
     uint32_t nw = 0, ni = 0;
     for (int s = 0; s < 2; ++s)
     {
@@ -1868,6 +1895,8 @@ void draw(uint32_t op, const uint32_t* w, const uint8_t* data)
         wr[nw].descriptorCount = 1;
         wr[nw].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         wr[nw].pBufferInfo = &cbi[s];
+        nd[nw] = {wr[nw].dstBinding, 1, (uint32_t)VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_NULL_HANDLE, VK_NULL_HANDLE,
+                  cbi[s].buffer, cbi[s].offset, cbi[s].range};
         ++nw;
     }
     for (int s = 0; s < 2; ++s)
@@ -1908,10 +1937,17 @@ void draw(uint32_t op, const uint32_t* w, const uint8_t* data)
             wr[nw].descriptorCount = 1;
             wr[nw].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             wr[nw].pImageInfo = &ii[ni];
+            nd[nw] = {wr[nw].dstBinding, 1, (uint32_t)VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, ii[ni].sampler,
+                      ii[ni].imageView, VK_NULL_HANDLE, 0, 0};
             ++nw; ++ni;
         }
     }
-    p_vkCmdPushDescriptorSetKHR(g_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipe_layout, 0, nw, wr);
+    if (!g_bound.valid || g_bound.ndesc != nw || memcmp(g_bound.desc, nd, nw * sizeof nd[0]))
+    {
+        p_vkCmdPushDescriptorSetKHR(g_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipe_layout, 0, nw, wr);
+        memcpy(g_bound.desc, nd, nw * sizeof nd[0]);
+        g_bound.ndesc = nw;
+    }
     const uint64_t t2 = now_ns();
     g_draw_ns[1] += t2 - t1;
 
@@ -1930,22 +1966,40 @@ void draw(uint32_t op, const uint32_t* w, const uint8_t* data)
         vbs[b] = bi->second->buf;
         offs[b] = st.offset;
     }
-    if (!L->streams.empty()) vkCmdBindVertexBuffers2(g_cmd, 0, (uint32_t)L->streams.size(), vbs, offs, nullptr, strides);
+    const uint32_t nvb = (uint32_t)L->streams.size();
+    if (nvb && (!g_bound.valid || g_bound.nvbs != nvb ||
+                memcmp(g_bound.vbs, vbs, nvb * sizeof vbs[0]) || memcmp(g_bound.offs, offs, nvb * sizeof offs[0]) ||
+                memcmp(g_bound.strides, strides, nvb * sizeof strides[0])))
+    {
+        vkCmdBindVertexBuffers2(g_cmd, 0, nvb, vbs, offs, nullptr, strides);
+        memcpy(g_bound.vbs, vbs, nvb * sizeof vbs[0]);
+        memcpy(g_bound.offs, offs, nvb * sizeof offs[0]);
+        memcpy(g_bound.strides, strides, nvb * sizeof strides[0]);
+        g_bound.nvbs = nvb;
+    }
     g_streams[0] = saved0;
     ++g_stats.draws;
+    auto bind_ib = [&](VkBuffer b, VkDeviceSize o, VkIndexType t) {
+        if (g_bound.valid && g_bound.ib == b && g_bound.ib_off == o && g_bound.ib_type == t) return;
+        vkCmdBindIndexBuffer(g_cmd, b, o, t);
+        g_bound.ib = b;
+        g_bound.ib_off = o;
+        g_bound.ib_type = t;
+    };
     if (op == OP_DRAW_INDEXED_UP)
     {
-        vkCmdBindIndexBuffer(g_cmd, F().vertices.buf, up_idx, up32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+        bind_ib(F().vertices.buf, up_idx, up32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
         vkCmdDrawIndexed(g_cmd, count, 1, 0, 0, 0);
     }
     else if (indexed)
     {
         auto ib = g_buf.find(g_indices);
         if (ib == g_buf.end()) return;
-        vkCmdBindIndexBuffer(g_cmd, ib->second->buf, 0, ib->second->kind == 2 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+        bind_ib(ib->second->buf, 0, ib->second->kind == 2 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
         vkCmdDrawIndexed(g_cmd, count, instances, start, base_vertex, 0);
     }
     else vkCmdDraw(g_cmd, count, instances, up ? 0 : start, 0);
+    g_bound.valid = true;
     const uint64_t t3 = now_ns();
     g_draw_ns[2] += t3 - t2;
     g_draw_ns[3] += t3 - t0;

@@ -1069,6 +1069,7 @@ void draw_menu()
     int top_no = 0;
     int stats_header_y = -1;
     int prev_child_y = -1;
+    int content_bottom = box_y + 12;               // where the last drawn row ends: the blocks below start under it
     for (int idx = 0; idx < n; ++idx)
     {
         const Item it = items[idx];
@@ -1157,6 +1158,7 @@ void draw_menu()
                 draw_text(px, W, H, W - 46 - hw, y, 2, sel ? kInk : kPhosDim, hint);
             }
         }
+        content_bottom = y + (child ? 17 : 19);
         if (child) prev_child_y = y;
         y += pitch;
         if (child && idx + 1 < n && !is_stats_child(items[idx + 1])) y += 4;
@@ -1170,36 +1172,45 @@ void draw_menu()
         std::vector<Entry> list;
         for (const MegatonClockPreset& c : kMegatonClockPresets) list.push_back({c.preset, clock_text(c)});
         list.push_back({"custom", "game menu"});         // no overrides from us: the game's Display menu
-        int iy = box_y + 140;
-        draw_text(px, W, H, 56, iy, 2, kPhos, "CLOCKS BY PRESET (NEXT START)");
-        iy += 20;
-        for (size_t i = 0; i < list.size(); ++i)
+        // Under the item list, never over it, and only what fits above the panel's bottom edge (the list grows
+        // with every option added: a fixed y here drew the table on top of the rows).
+        const int block_h = 20 + (int)((list.size() + 1) / 2) * 17 + 4 + 17 + 14;
+        int iy = content_bottom + 12 > box_y + 140 ? content_bottom + 12 : box_y + 140;
+        if (iy + block_h <= box_bottom - 4)
         {
-            const int x = (i & 1) ? 500 : 56, y = iy + (int)(i / 2) * 17;
-            const bool active = cur == list[i].name;
-            char line[64];
-            snprintf(line, sizeof line, "%-7s %s", upper(list[i].name).c_str(), list[i].text.c_str());
-            draw_text(px, W, H, x, y, 2, active ? kPhosHi : kPhosDim, line);
+            draw_text(px, W, H, 56, iy, 2, kPhos, "CLOCKS BY PRESET (NEXT START)");
+            iy += 20;
+            for (size_t i = 0; i < list.size(); ++i)
+            {
+                const int x = (i & 1) ? 500 : 56, y = iy + (int)(i / 2) * 17;
+                const bool active = cur == list[i].name;
+                char line[64];
+                snprintf(line, sizeof line, "%-7s %s", upper(list[i].name).c_str(), list[i].text.c_str());
+                draw_text(px, W, H, x, y, 2, active ? kPhosHi : kPhosDim, line);
+            }
+            iy += (int)((list.size() + 1) / 2) * 17 + 4;
+            char now[64];
+            snprintf(now, sizeof now, "NOW     %u/%u/%u MHZ", g_stats.cpu_mhz, g_stats.gpu_mhz, g_stats.emc_mhz);
+            draw_text(px, W, H, 56, iy, 2, kPhos, now);
+            draw_text(px, W, H, 56, iy + 17, 1, kPhosFaint, "MAX = THE CONSOLE'S STOCK MAXIMUM FOR THE MODE");
         }
-        iy += (int)((list.size() + 1) / 2) * 17 + 4;
-        char now[64];
-        snprintf(now, sizeof now, "NOW     %u/%u/%u MHZ", g_stats.cpu_mhz, g_stats.gpu_mhz, g_stats.emc_mhz);
-        draw_text(px, W, H, 56, iy, 2, kPhos, now);
-        draw_text(px, W, H, 56, iy + 17, 1, kPhosFaint, "MAX = THE CONSOLE'S STOCK MAXIMUM FOR THE MODE");
     }
 
     // CONTROLS: how the mapper is used, at the bottom of the panel.
     if (g_tab == kTabControls)
     {
         int iy = box_bottom - 60;
-        draw_text(px, W, H, 56, iy, 2, kPhos, "A: PRESS THE BUTTON TO ASSIGN");
-        iy += 20;
-        draw_text(px, W, H, 56, iy, 2, kPhosDim, "LEFT/RIGHT: CYCLE THE VALUE");
-        iy += 17;
-        draw_text(px, W, H, 56, iy, 2, kPhosDim, "SKYRIM-LIKE: SWITCH X = Y, SWITCH Y = X");
-        iy += 17;
-        draw_text(px, W, H, 56, iy, 1, kPhosFaint,
-                  "SWITCH X = Y MEANS: PRESSING X SENDS THE GAME'S Y BUTTON (JUMP)");
+        if (iy < content_bottom + 12) iy = content_bottom + 12;     // under the list, never over it
+        // each line only while it still fits above the panel's bottom edge
+        auto hint = [&](int size, uint32_t c, const char* text) {
+            if (iy + size + 4 > box_bottom) return;
+            draw_text(px, W, H, 56, iy, size, c, text);
+            iy += size + 6;
+        };
+        hint(2, kPhos, "A: PRESS THE BUTTON TO ASSIGN");
+        hint(2, kPhosDim, "LEFT/RIGHT: CYCLE THE VALUE");
+        hint(2, kPhosDim, "SKYRIM-LIKE: SWITCH X = Y, SWITCH Y = X");
+        hint(1, kPhosFaint, "SWITCH X = Y MEANS: PRESSING X SENDS THE GAME'S Y BUTTON (JUMP)");
     }
 
     // status/console line: wrapped once, prompt marker, bright on the first line
