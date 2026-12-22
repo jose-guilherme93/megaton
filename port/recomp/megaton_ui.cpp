@@ -1463,11 +1463,20 @@ void megaton_input(const MegatonPad& pad)
 {
     std::lock_guard<std::recursive_mutex> lk(g_mx);
     static MegatonPad prev{};
-    const bool combo = pad.l && pad.r && pad.up;
-    const bool combo_prev = prev.l && prev.r && prev.up;
-    if (combo && !combo_prev)
+    // The menu opens on a 2 s hold of Minus (it used to be L + R + D-pad up). Closing is the menu's own
+    // (B or RESUME GAME), so a hold never toggles it shut.
+    static std::chrono::steady_clock::time_point held{};
+    bool open_now = false;
+    if (!g_open && pad.minus)
     {
-        g_open = !g_open;
+        const auto now = std::chrono::steady_clock::now();
+        if (held.time_since_epoch().count() == 0) held = now;
+        else if (std::chrono::duration<double>(now - held).count() >= 2.0) { open_now = true; held = {}; }
+    }
+    else held = {};
+    if (open_now)
+    {
+        g_open = true;
         g_quit_armed = false;
         g_dirty = true;
         if (g_open)

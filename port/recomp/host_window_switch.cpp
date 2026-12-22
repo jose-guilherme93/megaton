@@ -6,7 +6,7 @@
 // prompts name the button to press by its letter. + is Start, - is Back, ZL/ZR are the triggers.
 //
 // Options: megaton.ini next to the NRO (written with the defaults on first start), read at start-up.
-// The in-game menu (L + R + D-pad up) changes the options, saves the telemetry bundle and takes screenshots.
+// The in-game menu (a 2 s hold of Minus) changes the options, saves the telemetry bundle and takes screenshots.
 #include <malloc.h>
 #include <math.h>
 #include <stdio.h>
@@ -195,13 +195,13 @@ void poll_pad()
     padUpdate(&g_pad);
     const bool connected = padIsConnected(&g_pad);
     const u64 k = connected ? padGetButtons(&g_pad) : 0;
-    // the in-game menu (L + R + D-pad up) sees the pad first; while it is open the game gets neutral input
+    // the in-game menu (a 2 s hold of Minus) sees the pad first; while it is open the game gets neutral input
     MegatonPad mp{};
     if (connected)
         mp = MegatonPad{(k & HidNpadButton_Up) != 0,    (k & HidNpadButton_Down) != 0, (k & HidNpadButton_Left) != 0,
                         (k & HidNpadButton_Right) != 0, (k & HidNpadButton_A) != 0,    (k & HidNpadButton_B) != 0,
                         (k & HidNpadButton_X) != 0,     (k & HidNpadButton_Y) != 0,    (k & HidNpadButton_Plus) != 0,
-                        (k & HidNpadButton_L) != 0,     (k & HidNpadButton_R) != 0};
+                        (k & HidNpadButton_L) != 0,     (k & HidNpadButton_R) != 0,    (k & HidNpadButton_Minus) != 0};
     // The launcher freezes the game while it is open, with the game's own pause: a short START (Plus) press when it
     // opens and again when it closes. And B closes the launcher but is also the Pip-Boy button, so the closing press
     // must not reach the game: input stays neutral until the buttons are released (or 300 ms pass).

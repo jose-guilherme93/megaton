@@ -1,4 +1,4 @@
-// Megaton's in-game menu: the little "launcher" that opens over the game with L + R + D-pad up. It is drawn by the
+// Megaton's in-game menu: the little "launcher" that opens over the game with a 2 s hold of Minus. It is drawn by the
 // Vulkan renderer (renderer_vk.cpp, menu_blit) into the swapchain as an opaque screen, and it is driven by the raw
 // Switch pad bits the console host polls (host_window_switch.cpp). The actions it offers are host callbacks, so this
 // file stays free of platform headers.
@@ -49,7 +49,7 @@ struct MegatonHost
 
 struct MegatonPad
 {
-    bool up, down, left, right, a, b, x, y, plus, l, r;
+    bool up, down, left, right, a, b, x, y, plus, l, r, minus;
 };
 
 struct MegatonStats
