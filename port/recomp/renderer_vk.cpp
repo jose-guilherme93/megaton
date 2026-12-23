@@ -2724,6 +2724,10 @@ extern uint32_t g_op_calls[64];
 const char* op_name(uint32_t op);
 double op_ns(uint64_t ticks);
 
+// How long vkQueuePresentKHR takes, averaged: with FIFO it blocks until the display shows the image,
+// so the display is already pacing the frames.
+double g_present_avg = 0;
+
 void present_image(VkSemaphore sem, uint32_t image)
 {
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -2732,7 +2736,9 @@ void present_image(VkSemaphore sem, uint32_t image)
     pi.swapchainCount = 1;
     pi.pSwapchains = &g_swapchain;
     pi.pImageIndices = &image;
+    const double tp0 = perf_now();
     VkResult pr = vkQueuePresentKHR(g_queue, &pi);
+    g_present_avg = g_present_avg > 0 ? g_present_avg * 0.9 + (perf_now() - tp0) * 0.1 : perf_now() - tp0;
     if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) g_swap_dirty = true;
     else if (pr != VK_SUCCESS) report_gpu_lost("vkQueuePresentKHR", pr);
 }
@@ -2800,9 +2806,12 @@ void present()
         const double frame = 1.0 / lim;
         double t = perf_now();
         if (lim != last_lim) { last_lim = lim; deadline = 0; }
-        // If a heavy frame or load put the deadline more than one frame behind, resync to now.
-        if (deadline == 0 || t > deadline + frame) deadline = t;
+        if (deadline == 0) deadline = t;
         deadline += frame;
+        // A limit is a ceiling, never a floor: when the frame already took longer than the interval there is
+        // nothing to wait for. (Waiting anyway added a whole interval to every slow frame - 40 ms became 73 -
+        // and the renderer could no longer run ahead of the GPU: 25 fps free, 14 with the limit on.)
+        if (deadline < t) deadline = t;
         for (;;)
         {
             t = perf_now();
