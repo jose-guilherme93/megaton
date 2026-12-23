@@ -548,7 +548,7 @@ void load_settings()
     bool share_cores = true;                         // let the game workers also use the renderer's core
     g_settings = {{"show_fps", "0"},  {"profile", "0"},    {"graphics", "low"},
                   {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "all"},
-                  {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}, {"fps_limit", "30"},
+                  {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}, {"fps_limit", "0"},
                   {"aa", "fxaa"}, {"intro", "1"}, {"perf_log", "1"}, {"pipboy_zoom", "0"},
                   {"perf_shadows", "0"}, {"perf_grass", "0"}, {"perf_decals", "0"}, {"perf_water", "0"},
                   {"perf_lod", "2"}, {"perf_actors", "0"},
