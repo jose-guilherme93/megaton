@@ -9,8 +9,10 @@ streamed from the SD card. It runs as an installable homebrew application (NSP).
 **This project ships no game files.** Releases contain only the installer (`fo3.nsp`). You need your own legal copy of
 Fallout 3 GOTY (PC 1.7.0.3, patched with the Fallout Anniversary Patcher) on the SD card.
 
-> **Status: playable.** The default is `graphics=low` with LOD distance MINIMAL and `fps_limit=30`, the settings where
-> the frame rate holds best. Heavy areas can still drop frames or, at the memory ceiling, close the game.
+> **Status: playable.** At stock clocks the game runs with minimal stuttering. For better results a CPU
+> overclock to **1581 MHz** is recommended at `graphics=low`; the CPU's maximum overclock is for `medium` or
+> `ultra`. The default is `graphics=low` with LOD distance MINIMAL and no frame limit. Heavy areas can still
+> drop frames or, at the memory ceiling, close the game.
 
 ## Performance by graphics preset
 
@@ -25,8 +27,8 @@ benchmarks.
 | **high** | The game's High defaults | **15–42** (median ~22) |
 | **ultra** | The game's Very High preset (no MSAA, no water displacement) | **~15–30** |
 
-With `fps_limit=30` the frame limiter paces the game to 33 ms frames and the picture is far steadier; heavy scenes can
-still fall below 30. `fps_limit=60` is useful to see headroom (and problems), not for playing.
+No frame limit is set by default (`fps_limit=0`): the display paces the frames. A limit (30 to 60) still caps the
+rate when the game runs faster than it - it is a ceiling, never a floor, so a heavy scene is not slowed further by it.
 
 The GPU is often the ceiling: in measured sessions `present` waits ~19 ms per frame for the GPU, while translating
 draws costs ~5 µs each (~4 ms per frame). The port is tuned to trade detail for a steady frame time.
@@ -215,8 +217,11 @@ benchmarks.
 | **high** | padrões do jogo | **15–42** (mediana ~22) |
 | **ultra** | preset Very High (sem MSAA e sem deslocamento da água) | **~15–30** |
 
-Com `fps_limit=30` o limitador fixa frames de 33 ms e a imagem fica bem mais estável; áreas pesadas ainda podem cair
-abaixo de 30. `fps_limit=60` serve para ver folga (e problemas), não para jogar.
+Nos clocks de fábrica o jogo roda com **travamentos mínimos**; para melhores resultados recomenda-se **CPU a
+1581 MHz** no preset `low`, e o **overclock máximo da CPU** para `medium` ou `ultra`.
+
+Por padrão não há limite de fps (`fps_limit=0`): a tela ritma os frames. Um limite (30 a 60) ainda capa a taxa quando
+o jogo roda mais rápido do que ele - é um teto, nunca um piso, então uma área pesada não fica mais lenta por causa dele.
 
 ## Melhorias deste port
 
