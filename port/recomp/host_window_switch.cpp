@@ -42,7 +42,6 @@
 #include "megaton_ui.h"
 #include "megaton_updater.h"
 #include "megaton_perf.h"
-#include "megaton_clocks.h"
 
 void host_flush_log();                              // host_posix.cpp
 void profiler_start(bool on);                       // host_posix.cpp
@@ -187,11 +186,9 @@ void open_software_keyboard(bool pad_connected)
     pal_text_input(out);
 }
 
-void refresh_clock_display();                // the clock section: the stats must show the real rates
 
 void poll_pad()
 {
-    refresh_clock_display();
     padUpdate(&g_pad);
     const bool connected = padIsConnected(&g_pad);
     const u64 k = connected ? padGetButtons(&g_pad) : 0;
@@ -548,7 +545,7 @@ void load_settings()
     bool share_cores = true;                         // let the game workers also use the renderer's core
     g_settings = {{"show_fps", "0"},  {"profile", "0"},    {"graphics", "low"},
                   {"threads", "1"},   {"frames_ahead", "2"}, {"barriers", "all"},
-                  {"layouts", "general"}, {"crash_log", "on"}, {"stats", "0"}, {"mem_guard", "0"}, {"fps_limit", "0"},
+                  {"layouts", "general"}, {"crash_log", "off"}, {"stats", "0"}, {"mem_guard", "0"}, {"fps_limit", "0"},
                   {"aa", "fxaa"}, {"intro", "1"}, {"perf_log", "1"}, {"pipboy_zoom", "0"},
                   {"perf_shadows", "0"}, {"perf_grass", "0"}, {"perf_decals", "0"}, {"perf_water", "0"},
                   {"perf_lod", "2"}, {"perf_actors", "0"},
@@ -842,140 +839,6 @@ void load_settings()
     else if (perf_log)
         fnv_host_log("[perf] perf_log is set but perf.jsonl could not be opened here\n");
 }
-// The clocks. Stock is CPU 1020 MHz, GPU 384 (768 docked) and memory 1331 (1600 docked). The GPU also takes a boost
-// above Nintendo's rates (921 asked; this unit offers 844) and memory 1600. The graphics preset picks the profile:
-// low/medium stock, high/ultra GPU+EMC boost (raise_clocks). The CPU's 1785 MHz boost is never used: it was measured
-// to lower the frame rate by taking power from the GPU and memory. The clkrst sessions stay open for the life of the
-// process (closing them lets the clocks fall back).
-struct ClockUnit
-{
-    ClkrstSession s;
-    bool open = false;
-    uint32_t target = 0;
-    const char* name;
-};
-ClockUnit g_clk[3] = {{ {}, false, 0, "CPU" }, { {}, false, 0, "GPU" }, { {}, false, 0, "EMC" }};
-
-// The graphics preset, straight from megaton.ini (raise_clocks runs before the menu settings are loaded).
-std::string clock_graphics()
-{
-    std::string ini = fnv_host_exe_path();
-    ini = ini.substr(0, ini.find_last_of('/')) + "/megaton.ini";
-    char v[64] = "medium";
-    if (FILE* f = fopen(ini.c_str(), "r"))
-    {
-        char line[160];
-        while (fgets(line, sizeof line, f))
-            if (sscanf(line, " graphics = %63s", v) == 1) break;
-        fclose(f);
-    }
-    return v;
-}
-
-// picks the highest rate the console offers that is <= cap (cap 0: no cap), sets it, and logs it
-uint32_t set_clock(ClockUnit& u, PcvModuleId mod, uint32_t cap)
-{
-    if (R_FAILED(clkrstOpenSession(&u.s, mod, 3))) { fnv_host_log("[switch] clock: no session for the unit\n"); return 0; }
-    u.open = true;
-    uint32_t before = 0;
-    clkrstGetClockRate(&u.s, &before);
-    uint32_t rates[32];
-    s32 count = 0;
-    PcvClockRatesListType type = PcvClockRatesListType_Invalid;
-    uint32_t target = 0;
-    bool listed = R_SUCCEEDED(clkrstGetPossibleClockRates(&u.s, rates, 32, &type, &count)) && count > 0;
-    if (listed)
-        for (s32 i = 0; i < count; ++i)
-            if ((!cap || rates[i] <= cap * 1000000u) && rates[i] > target) target = rates[i];
-    // A cap the console cannot match closely is worse than no cap: this unit has no settable 1331 MHz EMC, so asking
-    // for the stock memory rate selected the next rate down, 204 MHz, and the game crawled to a halt. If the best rate
-    // under the cap is less than half of it, take the highest rate there is (and say so).
-    if (listed && cap && target < cap / 2 * 1000000u)
-    {
-        uint32_t best = 0;
-        for (s32 i = 0; i < count; ++i) best = rates[i] > best ? rates[i] : best;
-        char m[160];
-        snprintf(m, sizeof m, "[switch] %s: no rate near %u MHz (best under it %u), using %u MHz\n", u.name, cap,
-                 target / 1000000u, best / 1000000u);
-        fnv_host_log(m);
-        target = best;
-    }
-    if (!target) return 0;
-    u.target = target;
-    const Result r = clkrstSetClockRate(&u.s, target);
-    uint32_t after = 0;
-    clkrstGetClockRate(&u.s, &after);
-    char m[160];
-    snprintf(m, sizeof m, "[switch] %s clock %u -> %u MHz (%s)\n", u.name, before / 1000000u, after / 1000000u,
-             R_FAILED(r) ? "set failed" : "ok");
-    fnv_host_log(m);
-    return after / 1000000u;
-}
-
-void raise_clocks()
-{
-    if (R_FAILED(clkrstInitialize()))
-    {
-        fnv_host_log("[switch] clkrst init failed; clocks stay at the system defaults\n");
-        return;
-    }
-    const bool docked = appletGetOperationMode() == AppletOperationMode_Console;
-    // The graphics preset carries the clock profile (megaton_clocks.h): the CPU cap is the same table the launcher
-    // shows. GPU/EMC caps are clamped to the mode's stock rates so a preset never downclocks below them.
-    const std::string preset = clock_graphics();
-    const MegatonClockPreset& clk = megaton_clocks_for(preset == "custom" ? "low" : preset.c_str());
-    const uint32_t gpu_cap = clk.gpu_mhz ? (clk.gpu_mhz > (docked ? 768u : 384u) ? clk.gpu_mhz : (docked ? 768u : 384u))
-                                        : (docked ? 768u : 384u);
-    const uint32_t emc_cap = clk.emc_mhz ? (clk.emc_mhz > (docked ? 1600u : 1331u) ? clk.emc_mhz : (docked ? 1600u : 1331u))
-                                        : (docked ? 1600u : 1331u);
-    fnv_host_cpu_mhz = set_clock(g_clk[0], PcvModuleId_CpuBus, clk.cpu_mhz);
-    fnv_host_gpu_mhz = set_clock(g_clk[1], PcvModuleId_GPU, gpu_cap);
-    fnv_host_emc_mhz = set_clock(g_clk[2], PcvModuleId_EMC, emc_cap);
-    char m[160];
-    snprintf(m, sizeof m, "[switch] clock profile: graphics=%s -> CPU %u, GPU %u, EMC %u MHz\n", preset.c_str(),
-             fnv_host_cpu_mhz, fnv_host_gpu_mhz, fnv_host_emc_mhz);
-    fnv_host_log(m);
-}
-
-// The system drops the clocks back to its defaults across a HOME-menu suspend or a dock/undock. Called when the game
-// regains focus, this puts them back. Cheap, and a no-op while nothing moved.
-void reapply_clocks()
-{
-    for (ClockUnit& u : g_clk)
-    {
-        if (!u.open || !u.target) continue;
-        uint32_t now = 0;
-        clkrstGetClockRate(&u.s, &now);
-        if (now == u.target) continue;
-        clkrstSetClockRate(&u.s, u.target);
-        uint32_t after = 0;
-        clkrstGetClockRate(&u.s, &after);
-        char m[112];
-        snprintf(m, sizeof m, "[switch] %s clock re-applied after resume: %u -> %u MHz\n", u.name, now / 1000000u,
-                 after / 1000000u);
-        fnv_host_log(m);
-    }
-}
-
-// The stats overlay must show the real clocks, not only what was set at start-up: an external tool (sys-clk), a
-// dock/undock or a HOME suspend can change them afterwards. Once a second, ask the open clkrst sessions.
-void refresh_clock_display()
-{
-    static std::chrono::steady_clock::time_point last{};
-    const auto now = std::chrono::steady_clock::now();
-    if (last.time_since_epoch().count() && std::chrono::duration<double>(now - last).count() < 1.0) return;
-    last = now;
-    uint32_t mhz[3] = {fnv_host_cpu_mhz, fnv_host_gpu_mhz, fnv_host_emc_mhz};
-    for (int i = 0; i < 3; ++i)
-    {
-        uint32_t v = 0;
-        if (g_clk[i].open && R_SUCCEEDED(clkrstGetClockRate(&g_clk[i].s, &v)) && v) mhz[i] = v / 1000000u;
-    }
-    fnv_host_cpu_mhz = mhz[0];
-    fnv_host_gpu_mhz = mhz[1];
-    fnv_host_emc_mhz = mhz[2];
-}
-
 } // namespace
 
 // ---- Horizon GPU engine bootstrap for NVK in emulators -----------------------------------------------
@@ -1274,7 +1137,6 @@ bool host_window_open()
 #ifdef MEGATON_DEV_LAUNCHER_ONLY
     if (!g_dev_launcher_only)
 #endif
-        raise_clocks();     // handheld maxima by default (see the clock section above)
     fnv_host_log("[switch] window: clocks done\n");
     // VSYNC is read straight from megaton.ini: the swapchain is built inside rvk_init below, before load_settings.
     {
@@ -1452,7 +1314,6 @@ bool host_window_request_exit(int code)
         const AppletFocusState f = appletGetFocusState();
         if (f == AppletFocusState_InFocus && focus != AppletFocusState_InFocus)
         {
-            reapply_clocks();                        // HOME/dock reset the clocks while we were away; restore them
         }
         focus = f;
         poll_pad();
